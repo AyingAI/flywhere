@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
-const { startServer, estimatedSegmentFeeForDistance } = require('../server');
+const { startServer, estimatedSegmentFeeForDistance, parseMaskedHotelPrice, annotateDeals, upcomingWeekends } = require('../server');
 
 test('saved credentials are restricted to the configured AI endpoint', async () => {
   const { mkdtemp, rm } = require('node:fs/promises');
@@ -593,5 +593,249 @@ test('domestic ranking uses estimated round-trip fees and preserves an explicit 
     assert.equal(result.results[2].feeSource, '接口');
   } finally {
     await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('weekend mode streams progress, pairs upcoming weekends, and summarizes dates', { timeout: 25000 }, async () => {
+  const weekends = upcomingWeekends(2, 3);
+  const cities = { CAN: '广州', CSX: '长沙', XMN: '厦门' };
+  const flight = (from, to, fare, date) => ({
+    ticketPrice: fare,
+    taxFee: '0',
+    journeys: [{
+      journeyType: '直达',
+      totalDuration: '90',
+      segments: [{
+        depCityCode: from, depCityName: cities[from], depStationCode: from, depDateTime: `${date} 09:00:00`,
+        arrCityCode: to, arrCityName: cities[to], arrStationCode: to, arrDateTime: `${date} 10:30:00`,
+        duration: '90', marketingTransportName: '南航'
+      }]
+    }]
+  });
+  const { server, url } = await startServer({
+    host: '127.0.0.1',
+    port: 0,
+    flyaiRunner: async ({ args }) => {
+      const argument = name => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
+      const origin = argument('--origin');
+      const destination = argument('--destination');
+      const date = argument('--dep-date');
+      if (!destination) {
+        const discount = date === weekends[1].depDate ? 200 : 350;
+        return { data: { itemList: [flight('CAN', 'CSX', discount, date), flight('CAN', 'XMN', 420, date)] } };
+      }
+      if (destination === '广州' && cities[origin]) {
+        return { data: { itemList: [flight(origin, 'CAN', 300, date)] } };
+      }
+      return { data: { itemList: [] } };
+    }
+  });
+  try {
+    const response = await fetch(`${url}/api/search`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: url, Accept: 'application/x-ndjson' },
+      body: JSON.stringify({
+        scope: 'domestic', dateMode: 'weekend', weekendCount: 2, stayDays: 3,
+        origin: '广州', destination: 'all', trip: 'round', passengers: 1,
+        outTimeStart: '06:00', outTimeEnd: '23:00', backTimeStart: '06:00', backTimeEnd: '23:00'
+      })
+    });
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type'), /^application\/x-ndjson\b/);
+    const events = (await response.text()).trim().split('\n').map(line => JSON.parse(line));
+    const finalEvent = events.at(-1);
+    assert.equal(finalEvent.type, 'result');
+    assert.ok(events.some(event => event.type === 'progress' && event.coverage?.phase === 'weekend'));
+    assert.equal(finalEvent.dateSummary.length, 2);
+    assert.equal(finalEvent.dateSummary[1].minPrice, 500);
+    assert.equal(finalEvent.results[0].date, weekends[1].depDate);
+    assert.equal(finalEvent.results[0].deal.level, 'steal');
+    assert.equal(finalEvent.results[0].deal.label, '近期低谷');
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('flexible mode scans date range, pairs return by stayDays, and marks steal deals', { timeout: 25000 }, async () => {
+  const cities = { CAN: '广州', KWE: '贵阳' };
+  const flight = (from, to, fare, date) => ({
+    ticketPrice: fare,
+    taxFee: '0',
+    journeys: [{
+      journeyType: '直达',
+      totalDuration: '110',
+      segments: [{
+        depCityCode: from, depCityName: cities[from], depStationCode: from, depDateTime: `${date} 10:00:00`,
+        arrCityCode: to, arrCityName: cities[to], arrStationCode: to, arrDateTime: `${date} 11:50:00`,
+        duration: '110', marketingTransportName: '南航'
+      }]
+    }]
+  });
+  const returnDatesSeen = [];
+  const { server, url } = await startServer({
+    host: '127.0.0.1',
+    port: 0,
+    flyaiRunner: async ({ args }) => {
+      const argument = name => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
+      const start = argument('--dep-date-start');
+      const date = argument('--dep-date');
+      const origin = argument('--origin');
+      const destination = argument('--destination');
+      if (start) {
+        return {
+          data: {
+            itemList: [
+              flight('CAN', 'KWE', 200, '2026-12-20'),
+              flight('CAN', 'KWE', 500, '2026-12-21'),
+              flight('CAN', 'KWE', 520, '2026-12-22')
+            ]
+          }
+        };
+      }
+      if (origin === 'KWE' && destination === '广州') {
+        returnDatesSeen.push(date);
+        return { data: { itemList: [flight('KWE', 'CAN', 300, date)] } };
+      }
+      return { data: { itemList: [] } };
+    }
+  });
+  try {
+    const response = await fetch(`${url}/api/search`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: url },
+      body: JSON.stringify({
+        scope: 'domestic', dateMode: 'flexible', windowStart: '2026-12-19', windowEnd: '2026-12-24', stayDays: 3,
+        origin: '广州', destination: 'all', trip: 'round', passengers: 1,
+        outTimeStart: '06:00', outTimeEnd: '23:00', backTimeStart: '06:00', backTimeEnd: '23:00'
+      })
+    });
+    const result = await response.json();
+    assert.equal(response.status, 200);
+    assert.ok(returnDatesSeen.includes('2026-12-23'));
+    assert.equal(result.results[0].date, '2026-12-20');
+    assert.equal(result.results[0].backDate, '2026-12-23');
+    assert.equal(result.results[0].deal.level, 'steal');
+    assert.equal(result.dateSummary.length, 3);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('hotel-estimate parses masked and exact prices and handles empty fallback', async () => {
+  assert.deepEqual(parseMaskedHotelPrice('¥2xx'), { min: 200, max: 299, mid: 250 });
+  assert.deepEqual(parseMaskedHotelPrice('¥7x'), { min: 70, max: 79, mid: 75 });
+  assert.deepEqual(parseMaskedHotelPrice('¥340'), { min: 340, max: 340, mid: 340 });
+
+  let calls = 0;
+  const { server, url } = await startServer({
+    host: '127.0.0.1',
+    port: 0,
+    flyaiRunner: async request => {
+      calls++;
+      assert.equal(request.command, 'search-hotel');
+      if (request.args.includes('空城市')) return { data: { itemList: [] } };
+      return {
+        data: {
+          itemList: [
+            { name: '酒店A', price: '¥2xx', star: '舒适型', interestsPoi: '近地铁', detailUrl: 'https://router.feizhu.com/ws/a' },
+            { name: '酒店B', price: '¥3xx', star: '高档型', interestsPoi: '市中心', detailUrl: 'https://router.feizhu.com/ws/b' },
+            { name: '酒店C', price: '¥1xx', star: '舒适型', interestsPoi: '火车站', detailUrl: 'https://evil.example.com/x' }
+          ]
+        }
+      };
+    }
+  });
+  try {
+    const okRes = await fetch(`${url}/api/hotel-estimate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: url },
+      body: JSON.stringify({ city: '长沙', checkIn: '2026-12-18', checkOut: '2026-12-20' })
+    });
+    const ok = await okRes.json();
+    assert.equal(okRes.status, 200);
+    assert.equal(ok.nights, 2);
+    assert.equal(ok.nightlyEstimate, 250);
+    assert.deepEqual(ok.nightlyRange, [100, 399]);
+    assert.equal(ok.totalHotelEstimate, 500);
+    assert.equal(ok.samples.length, 3);
+    assert.equal(ok.samples[2].detailUrl, '');
+
+    const emptyRes = await fetch(`${url}/api/hotel-estimate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: url },
+      body: JSON.stringify({ city: '空城市', checkIn: '2026-12-18', checkOut: '2026-12-20' })
+    });
+    const empty = await emptyRes.json();
+    assert.equal(emptyRes.status, 200);
+    assert.equal(empty.nightlyEstimate, null);
+    assert.ok(calls >= 3);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('ai-advice forwards focus and weather context to the AI provider', async () => {
+  const { mkdtemp, rm } = require('node:fs/promises');
+  const { tmpdir } = require('node:os');
+  const { join } = require('node:path');
+  const { spawn } = require('node:child_process');
+  const { once } = require('node:events');
+  const directory = await mkdtemp(join(tmpdir(), 'flywhere-ai-focus-'));
+  let capturedPrompt = '';
+  const provider = http.createServer((request, response) => {
+    let body = '';
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', () => {
+      const parsed = JSON.parse(body);
+      capturedPrompt = parsed.messages?.[0]?.content || '';
+      response.setHeader('Content-Type', 'application/json');
+      response.end(JSON.stringify({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              summary: '结合晴天偏好，推荐去厦门。',
+              advice: [{ label: '优先考虑', id: 'c1', reason: '晴朗且价格低' }]
+            })
+          }
+        }]
+      }));
+    });
+  });
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  const providerUrl = `http://127.0.0.1:${provider.address().port}`;
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: join(__dirname, '..'),
+    env: {
+      ...process.env, HOST: '127.0.0.1', PORT: '0',
+      FLYWHERE_CONFIG_PATH: join(directory, 'settings.json'),
+      AI_BASE_URL: providerUrl, AI_API_KEY: 'test-key', MODEL_NAME: 'test-model'
+    }
+  });
+  try {
+    const [stdout] = await once(child.stdout, 'data');
+    const url = stdout.toString().match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
+    assert.ok(url);
+    const res = await fetch(`${url}/api/ai-advice`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: url },
+      body: JSON.stringify({
+        focus: '想看晴天温暖目的地',
+        weather: { XMN: { min: 18, max: 24, code: 0 } },
+        results: [{ id: 'c1', city: '厦门', code: 'XMN', date: '2026-12-18', totalPrice: 800, direct: true, deal: { label: '近期低谷' } }]
+      })
+    });
+    const data = await res.json();
+    assert.equal(res.status, 200);
+    assert.match(capturedPrompt, /想看晴天温暖目的地/);
+    assert.match(capturedPrompt, /18–24°C/);
+    assert.match(capturedPrompt, /近期低谷/);
+    assert.equal(data.advice[0].id, 'c1');
+  } finally {
+    const exited = once(child, 'exit');
+    child.kill();
+    await exited;
+    await new Promise(resolve => provider.close(resolve));
+    await rm(directory, { recursive: true, force: true });
   }
 });

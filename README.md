@@ -1,108 +1,41 @@
 # 飞哪里 FlyWhere
 
-> 根据票价，决定飞哪里。
+> 没有目的地，只看什么时候便宜，就飞哪里。
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-365346.svg)](LICENSE)
-[![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-365346.svg)](https://nodejs.org/)
-[![Latest Release](https://img.shields.io/github/v/release/AyingAI/flywhere?label=Release&color=37715A)](https://github.com/AyingAI/flywhere/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-2c5e49.svg)](LICENSE)
+[![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-2c5e49.svg)](https://nodejs.org/)
+[![Latest Release](https://img.shields.io/github/v/release/AyingAI/flywhere?label=Release&color=2c5e49)](https://github.com/AyingAI/flywhere/releases/latest)
 
 ![飞哪里 FlyWhere：通过航线雷达、价格票签和登机牌探索低价目的地](assets/flywhere-cover.jpg)
 
-飞哪里是一个本地运行的机票探索工具，提供 macOS 与 Windows 桌面应用，也可以用 Node.js 启动网页版。选好出发地和日期后，可以查单程或往返航班，也可以在国内和国际地图上比较不同目的地的票价、航线和行程时间。
+想出去玩，但还没想好去哪儿——打开传统机票网站，第一关却永远是填死 **「出发城市 + 目的城市 + 具体哪一天」**。你只能一个城市一个日期地反复试探，算上机建燃油和不同航司拼往返，还要担心「机票买便宜了，同期酒店贵翻倍」。
 
-## 下载 v0.3.1
+**飞哪里 FlyWhere** 把这个顺序反了过来：**只填出发地、选大概什么时候能走、定一个预算上限**，直接在地图与日期矩阵上告诉你——接下来哪几天、飞哪个城市最划算、天气和同期酒店什么价，一键做出「真能出发」的决定。
 
-桌面安装包和 SHA-256 校验文件见 [v0.3.1 Release](https://github.com/AyingAI/flywhere/releases/tag/v0.3.1)。
+本地运行、没有广告与弹窗，所有 API Key、查询历史和 AI 建议都只保存在你自己的设备上。
 
-| 平台 | 安装包 | 适用系统 |
-| --- | --- | --- |
-| macOS | [FlyWhere-0.3.1-universal.dmg](https://github.com/AyingAI/flywhere/releases/download/v0.3.1/FlyWhere-0.3.1-universal.dmg) | macOS 12+，Intel 与 Apple Silicon |
-| Windows | [FlyWhere-0.3.1-x64.exe](https://github.com/AyingAI/flywhere/releases/download/v0.3.1/FlyWhere-0.3.1-x64.exe) | Windows 10/11 x64 |
+---
 
-桌面安装包含 Node.js 运行环境和 FlyAI 航班查询组件，不需要另装 Node、npm、Git 或命令行工具。当前安装包未做代码签名和公证；请只从本仓库 Release 页下载，并在 Release 页核对 SHA-256。
+## v0.4.0 解决了什么痛点
 
-## 桌面应用
+| 你在找便宜机票时遇到的痛点 | FlyWhere v0.4.0 的解法 |
+| --- | --- |
+| **不知道哪天走最便宜**，只能一天天点日历猜 | 新增 **「周末闪现」**（一次扫未来 2–6 个周五/周六往返）与 **「弹性低价」**（扫描未来 14–45 天窗口，按游玩天数自动配对），顶部自解释 **出发档期条** 直接标出每档 `¥起`、`最低` 与 `+¥差价`，配合 **目的地 × 日期矩阵** 一眼看穿谷底。 |
+| **看到一个价格，不知道算不算捡漏** | 搜索栏直接前置 **总价预算与快捷档（¥800 / ¥1200 / ¥2000）**；系统自动对比同城多日期中位数与全盘报价，给真正便宜的班次打上 **「近期低谷」** / **「捡漏好价」** 与节省比例。 |
+| **怕踩「机票便宜、酒店翻倍」的坑** | 点开任意目的地抽屉时，按需查询飞猪同期舒适/高档酒店报价区间，直接算出 **「机 + 酒参考总预算」**，避免低价机票配高价住宿。 |
+| **备选太多挑花眼，或想发给旅伴商量** | 升级为 **海图质感地图**（Top 3 最低价高对比票签 + 航线 Hover 联动），支持 **未去过 / 晴天 / 直飞 / 捡漏价** 氛围快筛、**最多 3 城并排对比**，以及一键生成 **1200×600 复古登机牌 PNG** 分享图。 |
+| **想要 AI 参谋，但不想看它胡编价格** | 支持 OpenAI 兼容 API 或本地已登录 CLI（Codex / Claude Code / Gemini CLI / Pi / Kimi Code / OpenCode），可点选 **想看晴天 / 少请假 / 带家人轻松点** 等场景侧重，点击建议卡直接打开对应航班与酒店详情。 |
 
-桌面版内置 Node.js 运行环境与 FlyAI 航班查询组件。API Key 只保存在本机，不需要登录飞猪账号，也不会经过本项目服务器中转。
+---
 
-### macOS
-
-1. 打开 [FlyWhere-0.3.1-universal.dmg](https://github.com/AyingAI/flywhere/releases/download/v0.3.1/FlyWhere-0.3.1-universal.dmg)。
-2. 把“飞哪里 FlyWhere”拖入“应用程序”。
-3. 因安装包未公证，首次打开时系统可能要求确认；按 macOS 提示前往“隐私与安全性”允许打开。
-
-### Windows
-
-1. 打开 [FlyWhere-0.3.1-x64.exe](https://github.com/AyingAI/flywhere/releases/download/v0.3.1/FlyWhere-0.3.1-x64.exe)。
-2. 按安装向导选择目录并完成安装。
-3. 因安装包未签名，首次启动或安装时 Windows 可能显示发布者未知提示。
-
-### v0.3.1 更新重点
-
-- 国内航班缺少税费时，按成人每航段估算燃油附加费。800 公里及以内为 80 元，超过 800 公里为 140 元。目的地按计入新费率的总价排序。
-- FlyAI 返回的实际税费优先。接口明确返回 0 元时，页面显示费用来自航班接口。
-
-[查看 v0.3.0 更新记录](https://github.com/AyingAI/flywhere/releases/tag/v0.3.0)。
-
-### 首次使用
-
-1. 选择出发地、日期和出行人数，再搜索。
-2. 如果飞猪要求授权，在「运行设置」中填写自己的飞猪 API Key。
-
-桌面版设置保存在当前用户系统数据目录的 `data/settings.json`。macOS 是 `~/Library/Application Support/飞哪里 FlyWhere/`，Windows 是 `%APPDATA%\飞哪里 FlyWhere\`。飞猪与 AI API Key 使用 Electron `safeStorage` 加密后落盘，查询记录仍只保存在本机。
-
-### 构建安装包
-
-macOS：
-
-```bash
-npm ci
-
-# 当前 Apple Silicon Mac 的测试包
-npm run make:mac
-
-# 同时支持 Intel 与 Apple Silicon 的单一安装包
-npm run make:mac:universal
-```
-
-Windows：
-
-```bash
-npm ci
-npm run make:win
-```
-
-产物位于 `out/`。未配置 Apple Developer 证书时会生成未签名测试包；正式对外发布时设置以下环境变量后重新构建：
-
-```bash
-export APPLE_TEAM_ID="你的 Team ID"
-export APPLE_ID="你的 Apple ID"
-export APPLE_APP_PASSWORD="App 专用密码"
-npm run make:mac:universal
-```
-
-构建脚本会使用 Developer ID 签名并提交 Apple 公证。不要把证书、密码或这些环境变量提交到仓库。
-
-## 核心能力
-
-- **全国探索**：以价格优先发现目的地，不只重复推荐热门城市。
-- **全球航班**：支持输入任意城市或机场代码查询单程、往返。国际探索会比较一组热门出境目的地，并显示查询完成情况。
-- **真实往返组合**：分别查询去程和回程，允许两程使用不同航司。
-- **多机场出发**：选“上海 · 全部机场”同时比较虹桥和浦东，也可以指定一个机场用于去程出发和回程抵达。
-- **透明价格**：同时展示票面价、机建燃油费和全员总价。
-- **地图与列表**：地图看距离与分布，列表比较具体航司、时刻和中转。
-- **本地查询记录**：恢复历史结果不会重复请求上游接口。
-- **天气辅助判断**：行程进入可靠预报窗口时展示目的地天气。
-- **可选 AI 建议**：AI 解释“优先考虑、最省钱、少折腾”的取舍，但不会筛选或改动价格排序；建议会随查询记录保存在本地。
-
-## 快速开始
+## 快速开始（网页版）
 
 ### 环境要求
 
 - [Node.js 20+](https://nodejs.org/)
-- 飞猪航班查询组件（可在运行设置中安装）
+- 飞猪航班查询组件（可在网页右上角「运行设置」中一键安装）
 
-### 安装与启动
+### 启动步骤
 
 ```bash
 git clone https://github.com/AyingAI/flywhere.git
@@ -110,29 +43,69 @@ cd flywhere
 npm start
 ```
 
-打开 <http://127.0.0.1:4173>，点击右上角“运行设置”：
+打开 <http://127.0.0.1:4173>（若 `4173` 被占用，可用 `PORT=4174 npm start` 指定端口）：
 
-1. 点击“一键安装”安装本机航班查询组件；也可以手动执行 `npm install -g @fly-ai/flyai-cli`。
-2. 回到首页选择日期，点击“搜索低价目的地”。如果飞猪要求授权，可从[飞猪 AI 开放平台](https://flyai.open.fliggy.com/)获取 API Key 并在运行设置中保存。
+1. 点击右上角 **「运行设置」**，点击 **「一键安装」** 安装本机航班查询组件（或手动执行 `npm install -g @fly-ai/flyai-cli`）。如果飞猪要求授权，可从 [飞猪 AI 开放平台](https://flyai.open.fliggy.com/) 获取 API Key 并保存在本地。
+2. 回到首页，如果一时没有头绪，直接点空状态下的 **4 张灵感卡片**（如 `本周末 3 天不请假`、`¥1000 内全国飞`、`未来 30 天 · 玩 4 天`、`热门出境目的地`），立刻开始探索。
 
-项目默认只监听 `127.0.0.1`，不会直接暴露到局域网或公网。
+项目默认只监听 `127.0.0.1`，不会暴露到局域网或公网。
+
+---
+
+## 核心功能一览
+
+- **三种时间探索模式**：支持 **固定日期**、**周末闪现**（周五–周日 3 天 / 周六–周日 2 天）与 **弹性低价**（14 / 30 / 45 天窗口 + 2–7 天停留），自动配对去程与回程。
+- **出发档期条与日期矩阵**：多日期扫描时自动生成「全部 N 档 + 每档最低价/价差」切换条，并解锁 **地图 / 列表 / 矩阵** 三视图，按「目的地 × 出发日期」横向比对。
+- **真实往返混搭与多机场出发**：去回程分别查询并支持不同航司组合；选「上海 · 全部机场」可同时比较虹桥与浦东，也能在结果中筛选「去回同一机场」。
+- **机 + 酒参考总预算**：在目的地航司抽屉内按需拉取同期酒店估算区间价与代表酒店，展示 N 晚住宿与「机票 + 酒店」参考总花费。
+- **天气与探索足迹**：行程进入可靠预报窗口时拉取 Open-Meteo 目的地天气，支持标记「已去过」、筛选「未去过」或「晴天」，以及最多 3 个城市并排对比。
+- **复古登机牌导出**：在任意航线卡片或详情抽屉点击「登机牌」，离线通过 Canvas 渲染高清 PNG 登机牌，方便保存或转发给同行伙伴。
+- **可折叠登机摘要条**：搜索完成后顶部自动收起为单行摘要，把最大视口留给地图与价格卡片；修改条件时保留已有结果不打断浏览。
+
+---
+
+## 桌面应用与本地构建
+
+桌面安装包、Release 说明和 SHA-256 校验文件统一发布在 [GitHub Releases](https://github.com/AyingAI/flywhere/releases)（[v0.4.0 Release](https://github.com/AyingAI/flywhere/releases/tag/v0.4.0)）。
+
+桌面版内置 Node.js 运行环境与 `@fly-ai/flyai-cli`，不需要另装命令行工具。设置保存在系统用户数据目录的 `data/settings.json`（macOS：`~/Library/Application Support/飞哪里 FlyWhere/`；Windows：`%APPDATA%\飞哪里 FlyWhere\`），API Key 使用 Electron `safeStorage` 加密存储。当前安装包未做商业代码签名与公证，首次打开按系统提示允许运行即可，请仅从本仓库 Release 页下载并核对 `SHA256SUMS.txt`。
+
+如需在本地打包桌面应用：
+
+```bash
+npm ci
+
+# macOS（Apple Silicon 测试包 / 通用安装包）
+npm run make:mac
+npm run make:mac:universal
+
+# Windows x64 安装包
+npm run make:win
+```
+
+产物输出至 `out/`。正式签名与 Apple 公证可设置 `APPLE_TEAM_ID`、`APPLE_ID`、`APPLE_APP_PASSWORD` 环境变量后运行 `npm run make:mac:universal`（切勿将证书与密码提交到仓库）。
+
+---
 
 ## 全球航班
 
-在搜索区切换到「全球航班」，填写出发地，再输入目的地城市或机场代码。例如从上海出发，可以查东京全市（TYO）或成田机场（NRT）。选择「国际探索」后，点击「探索国际目的地」，即可比较覆盖亚洲、港澳台、中东、欧洲、北美和大洋洲的热门候选城市。展开「查询范围」可查看每个候选目的地的查询状态。国际探索默认显示列表，也可以切换到地图。两个视图共用区域、预算、直飞和时长筛选。世界底图使用 [Natural Earth 陆地轮廓](https://www.naturalearthdata.com/downloads/110m-physical-vectors/)，随应用提供。
+切换到 **「全球航班」** 后，可输入任意国际城市或三字码（如东京 `TYO` / 成田 `NRT`），或选择 **「国际探索」** 一次比较覆盖东亚、东南亚、港澳台、中东、欧洲、北美和大洋洲的热门目的地：
 
-国际地图的航线示意连接代表航班的出发机场和目的地城市。机场坐标来自 [OurAirports](https://github.com/davidmegginson/ourairports-data)。可从地图任意空白处拖动，点击「重置视野」回到本次结果。
+- 国际探索支持流式进度反馈，并展示每个候选城市的查询状态（有报价 / 暂无匹配 / 查询失败 / 未查询）。
+- 优先采用飞猪完整往返报价；当指定航线无直连往返报价或探索结果偏少时，在超时预算内自动尝试两张单程票组合，并明确标注需分别购买。
+- 世界底图采用随应用提供的 [Natural Earth 陆地轮廓](https://www.naturalearthdata.com/downloads/110m-physical-vectors/)，机场坐标参考 [OurAirports](https://github.com/davidmegginson/ourairports-data)。
 
-国际往返优先使用飞猪返回的完整行程报价。指定城市查不到完整报价，或国际探索找到的目的地较少时，会在查询时限内尝试匹配两张单程票，并明确标出需要分别购买。去回程默认查全天。结果显示当地时刻、跨日到达和实际机场。展开「查看航司与时刻」可按报价从低到高比较航班，并打开飞猪下单页。
+---
 
 ## AI 建议（可选）
 
-航班搜索本身不依赖 AI。需要 AI 建议时，可任选一种方式：
+航班搜索、价格排序与所有筛选功能均**不依赖 AI**。开启 AI 建议后，可在结果页一键生成「优先考虑 / 最省钱 / 少折腾」三组真实候选对比：
 
-- **OpenAI 兼容 API**：填写接口地址、API Key，获取模型列表后选择模型。
-- **本地 CLI 授权**：使用已经登录的 Codex、Claude Code、Gemini CLI、Pi、Kimi Code 或 OpenCode。
+- **OpenAI 兼容 API**：填写服务地址、API Key 并拉取模型列表。
+- **本地 CLI 授权**：直接调用本机已授权的 `Codex`、`Claude Code`、`Gemini CLI`、`Pi`、`Kimi Code` 或 `OpenCode`。
+- 支持在建议面板选择场景侧重（如 `想看晴天`、`少请假`、`带家人轻松点` 或自定义一句话偏好），AI 仅基于本次真实航班与天气数据给出判断，不会篡改价格排序，点击建议卡可直接打开对应航班抽屉。
 
-已有建议时，再点击“AI 建议”只会展开本地保存的结论，不会重复调用模型。只有主动选择“重新生成”才会发起新请求；新请求失败时会保留旧建议。
+---
 
 ## 价格口径
 
@@ -140,18 +113,15 @@ npm start
 全员总价 =（去程票面价 + 回程票面价 + 去程费用 + 回程费用）× 成人数量
 ```
 
-费用遵循以下优先级：
+1. **接口税费优先**：FlyAI 返回明确税费（包括 `0` 元）时，直接使用接口值。
+2. **国内缺失税费时按航段估算**：依据各航段大圆距离估算中国内地普通成人票税费（适用自 2026 年 11 月 5 日起销售的客票）：
+   - 800 公里及以内：民航发展基金 `50` 元 + 燃油附加费 `80` 元 = `130` 元/航段
+   - 800 公里以上：民航发展基金 `50` 元 + 燃油附加费 `140` 元 = `190` 元/航段
+   - 参考：[国航燃油附加费公告](https://www.airchina.com.cn/zh-CN/content/c/2026-11-02/30816.shtml) · [财政部民航发展基金说明](https://yss.mof.gov.cn/2024zyjs/202507/t20250715_3967876.htm)
+3. **国际航班**：按接口返回人民币报价计算；缺少税费字段时标记「税费待确认」。
+4. **同期酒店参考**：按需拉取飞猪酒店报价（含 `¥2xx` 类掩码区间），取中位估算每晚参考价与区间，仅供行前预算辅助，最终房态、余票及行李政策均以飞猪下单页为准。
 
-1. FlyAI 返回明确费用（包括 0 元）时，使用接口值。
-2. 接口没有费用明细且可计算各航段距离时，按每个航段的大圆距离估算中国内地普通成人航班的费用（燃油附加费自 2026 年 11 月 5 日起销售的客票适用，以售票日期为准）：
-   - 800 公里及以内：民航发展基金 50 元 + 燃油附加费 80 元。
-   - 800 公里以上：民航发展基金 50 元 + 燃油附加费 140 元。
-
-支线等特殊航班的费用以实际报价为准。 [国航燃油附加费公告](https://www.airchina.com.cn/zh-CN/content/c/2026-11-02/30816.shtml) · [财政部民航发展基金说明](https://yss.mof.gov.cn/2024zyjs/202507/t20250715_3967876.htm)
-
-搜索前可选择成人数量，结果显示预估总价和人均价格。调整人数会在本地即时重算。页面会标注费用来源，最终价格和同价位余票以飞猪下单页为准。
-
-全球航班按接口返回的人民币报价计算。缺少税费字段时显示「税费待确认」，排序按页面显示的报价计算。行李额度和最终价格可在飞猪下单页核对。
+---
 
 ## 本地数据与外部请求
 
@@ -159,46 +129,48 @@ npm start
 | --- | --- | --- |
 | `.flymap-config.json` | 网页版飞猪与 AI 设置 | 项目目录，仅本机，权限 `0600`，已被 Git 忽略 |
 | 桌面数据目录 + Electron `safeStorage` | 桌面版设置与加密后的 API Key | macOS Application Support；Windows `%APPDATA%` |
-| 应用本地存储 | 查询记录、AI 建议、已去过标记 | 桌面版保存在系统数据目录；网页版保存在当前浏览器 |
-| 飞猪 AI 开放平台 | 查询真实航班 | 由 FlyAI CLI 请求 |
-| Open-Meteo | 天气与地理编码 | 不保存个人身份信息 |
+| 本地查询记录（`localStorage`） | 最近 12 条快照、AI 建议、已去过标记 | 桌面版保存在系统数据目录；网页版保存在当前浏览器 |
+| 飞猪 AI 开放平台（`@fly-ai/flyai-cli`） | 查询真实航班与按需查询同期酒店参考 | 由本机 FlyAI CLI 请求 |
+| Open-Meteo | 目的地天气预报与地理编码 | 不保存个人身份信息 |
 | 阿里云 DataV | 中国地图边界 | 服务端缓存 |
-| jsDelivr | ECharts 运行时 | 服务端缓存 |
+| jsDelivr | ECharts 运行时（带 SHA-256 校验） | 服务端缓存 |
 | Gitee | 产品 Logo 源文件 | 服务端代理并缓存 |
-| 你配置的 AI 服务或本地 CLI | 生成可选建议 | 仅在主动请求时调用 |
+| 你配置的 AI 服务或本地 CLI | 生成可选建议 | 仅在主动点击时调用 |
 
-服务端会复用相同条件的短期航班快照，浏览器保存最近 12 条成功查询，以减少等待和上游限流。
+---
 
 ## 安全边界
 
-- 密钥不会返回给浏览器明文，设置界面只显示掩码。
-- `.env`、`.flymap-config.json`、本地 Agent 文件和调试产物均在 `.gitignore` 中。
-- 当前没有账号、鉴权和多用户隔离，**不要直接把本服务部署到公网**。
-- 如果把 `HOST` 改成 `0.0.0.0`，同一网络中的其他设备也可能访问查询与设置接口。
+- 密钥绝不向浏览器返回明文，设置界面仅展示掩码。
+- `.env`、`.flymap-config.json`、本地 Agent 配置与调试产物均在 `.gitignore` 中。
+- 当前没有账号体系与多用户隔离，**请勿将本服务直接部署到公网**；若修改 `HOST` 为 `0.0.0.0`，同一局域网设备亦可访问设置与查询接口。
 
-详细说明和漏洞报告方式见 [SECURITY.md](SECURITY.md)。
+详细说明与漏洞反馈见 [SECURITY.md](SECURITY.md)。
 
-## 开发
+---
+
+## 开发与测试
 
 ```bash
 npm run check
 npm test
 ```
 
-网页版仍保持轻量：前端位于 `index.html`，本地服务与外部能力适配位于 `server.js`。桌面入口位于 `desktop/main.js`，macOS DMG 与 Windows NSIS 打包配置位于 `electron-builder.config.js`。
+项目保持极简架构：前端单页位于 `index.html`，本地 HTTP 服务与查询/估算编排位于 `server.js`，桌面端入口位于 `desktop/main.js`，打包配置位于 `electron-builder.config.js`。欢迎阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 参与改进。
 
-贡献约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。当前主流程和打包脚本主要在 macOS 上验证；Windows 安装或兼容性问题可提交 Issue，请附系统版本、复现步骤和现象。
+---
 
 ## 项目限制
 
-- 这是目的地决策与航班比较工具，不负责登录、占座或下单。
-- 航班完整度和实时性取决于 FlyAI 与上游数据。
-- 天气只在可用预报窗口内显示；超出窗口时不展示占位数据。
-- 全国探索会尽量合并找到的可用组合，但不能承诺覆盖所有机场和所有库存。
-- 当前交互地图用于本地产品探索。若将地图页面公开部署或用于商业传播，应改用依法审核的地图并按规定标注审图号；仓库封面刻意不使用任何国土轮廓。
+- 本项目定位为目的地探索与行前比价工具，不负责账号登录、占座或下单支付。
+- 航班与酒店完整度及实时性取决于 FlyAI 与上游接口。
+- 天气仅在出发前 16 天预报窗口内显示；超出窗口时不展示占位数据。
+- 交互地图仅供本地个人探索；若用于公开部署或商业传播，请替换为依法审核并标注审图号的地图底图。
+
+---
 
 ## 许可证与声明
 
-代码和仓库内自有资源采用 [MIT License](LICENSE)。
+代码与仓库自有资源采用 [MIT License](LICENSE)。
 
-飞哪里 FlyWhere 是独立开源项目，并非飞猪官方产品，也未获得飞猪、OpenAI 或其他第三方服务的背书。相关名称、商标、接口和数据归各自权利人所有；使用第三方服务时，请同时遵守其服务条款与数据政策。
+飞哪里 FlyWhere 是独立开源项目，并非飞猪官方产品，也未获得飞猪、OpenAI 或其他第三方服务的背书。相关商标、接口及数据归各自权利人所有，使用第三方服务时请遵守其服务条款与数据政策。

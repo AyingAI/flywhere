@@ -1,10 +1,10 @@
 {
   "name": "flywhere",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "private": true,
   "productName": "飞哪里 FlyWhere",
   "main": "desktop/main.js",
-  "description": "固定日期，根据真实往返票价探索目的地。",
+  "description": "没有目的地，只看什么时候便宜，就飞哪里。",
   "author": "AyingAI",
   "license": "MIT",
   "repository": {
