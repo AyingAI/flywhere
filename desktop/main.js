@@ -131,6 +131,7 @@ function createWindow() {
     minWidth: 980,
     minHeight: 700,
     title: '飞哪里 FlyWhere',
+    icon: path.join(__dirname, '..', 'assets', 'app-icon.png'),
     backgroundColor: '#eef2f0',
     show: false,
     webPreferences: {
@@ -205,6 +206,9 @@ if (hasSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
+    if (process.platform === 'darwin' && !app.isPackaged && app.dock) {
+      try { app.dock.setIcon(path.join(__dirname, '..', 'assets', 'app-icon.png')); } catch {}
+    }
     session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
     await startDesktopApp();
   }).catch(error => {

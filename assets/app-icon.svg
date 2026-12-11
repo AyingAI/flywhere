@@ -1,26 +1,172 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="paper" x1="144" y1="92" x2="864" y2="936" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#fffdf8"/>
-      <stop offset="1" stop-color="#e8eee9"/>
+    <linearGradient id="paper-bg" x1="160" y1="100" x2="864" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fffdf8"/>
+      <stop offset="55%" stop-color="#f6f2e8"/>
+      <stop offset="100%" stop-color="#e8e5da"/>
     </linearGradient>
-    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
-      <feDropShadow dx="0" dy="28" stdDeviation="30" flood-color="#14251d" flood-opacity=".18"/>
+
+    <radialGradient id="paper-sheen" cx="300" cy="220" r="650" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.75"/>
+      <stop offset="100%" stop-color="#e8e5da" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="chart-fade-grad" cx="512" cy="512" r="355" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="1"/>
+      <stop offset="62%" stop-color="#ffffff" stop-opacity="0.85"/>
+      <stop offset="86%" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+
+    <mask id="chart-fade" maskUnits="userSpaceOnUse" x="100" y="100" width="824" height="824">
+      <rect x="100" y="100" width="824" height="824" fill="url(#chart-fade-grad)"/>
+    </mask>
+
+    <linearGradient id="paper-rim" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#cfd6cf" stop-opacity="0.5"/>
+    </linearGradient>
+
+    <linearGradient id="ticket-green" x1="0" y1="0" x2="460" y2="390" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2c5e49"/>
+      <stop offset="55%" stop-color="#204636"/>
+      <stop offset="100%" stop-color="#153125"/>
+    </linearGradient>
+
+    <linearGradient id="ticket-stub" x1="450" y1="0" x2="650" y2="390" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f27a4d"/>
+      <stop offset="55%" stop-color="#e45f36"/>
+      <stop offset="100%" stop-color="#c64722"/>
+    </linearGradient>
+
+    <filter id="squircle-shadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="22" stdDeviation="26" flood-color="#1a2420" flood-opacity="0.22"/>
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#1a2420" flood-opacity="0.14"/>
     </filter>
-    <filter id="mark-shadow" x="-20%" y="-20%" width="140%" height="150%">
-      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#14251d" flood-opacity=".18"/>
+
+    <filter id="ticket-shadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="24" stdDeviation="24" flood-color="#14251d" flood-opacity="0.28"/>
+      <feDropShadow dx="0" dy="8" stdDeviation="9" flood-color="#14251d" flood-opacity="0.16"/>
     </filter>
+
+    <clipPath id="squircle-clip">
+      <rect x="100" y="100" width="824" height="824" rx="186"/>
+    </clipPath>
+
+    <!-- Boarding pass outer silhouette: 640x390 centered at (320, 195), split at x=456 -->
+    <clipPath id="ticket-clip">
+      <path d="M 38 0
+               L 438 0
+               A 18 18 0 0 0 474 0
+               L 602 0
+               A 38 38 0 0 1 640 38
+               L 640 163
+               A 32 32 0 0 0 640 227
+               L 640 352
+               A 38 38 0 0 1 602 390
+               L 474 390
+               A 18 18 0 0 0 438 390
+               L 38 390
+               A 38 38 0 0 1 0 352
+               L 0 227
+               A 32 32 0 0 0 0 163
+               L 0 38
+               A 38 38 0 0 1 38 0 Z"/>
+    </clipPath>
   </defs>
-  <rect x="64" y="64" width="896" height="896" rx="214" fill="url(#paper)" filter="url(#shadow)"/>
-  <rect x="76" y="76" width="872" height="872" rx="202" fill="none" stroke="#ffffff" stroke-opacity=".58" stroke-width="3"/>
 
-  <circle cx="512" cy="504" r="326" fill="#1e2421" filter="url(#mark-shadow)"/>
-  <circle cx="512" cy="504" r="276" fill="none" stroke="#8aa494" stroke-opacity=".16" stroke-width="3"/>
+  <!-- Base Parchment Squircle -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#paper-bg)" filter="url(#squircle-shadow)"/>
 
-  <!-- A route drawn as a question mark: flying first, deciding where second. -->
-  <path d="M338 386C375 306 468 268 562 280C666 293 739 368 729 461C721 535 669 572 597 604C533 632 505 677 505 724"
-        fill="none" stroke="#fffdf8" stroke-width="58" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M690 517L732 456L670 424" fill="none" stroke="#e45f36" stroke-width="31" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="505" cy="800" r="31" fill="#e45f36"/>
-  <circle cx="505" cy="800" r="12" fill="#fffdf8"/>
+  <g clip-path="url(#squircle-clip)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#paper-sheen)"/>
+
+    <!-- Subtle centered sea-chart arcs fading cleanly before reaching edges/corners -->
+    <g mask="url(#chart-fade)" fill="none" stroke="#2c5e49" stroke-opacity="0.09" stroke-width="2.5">
+      <circle cx="512" cy="512" r="225"/>
+      <circle cx="512" cy="512" r="328" stroke-dasharray="10 12"/>
+      <path d="M 160 595 Q 512 440 864 595"/>
+      <path d="M 160 429 Q 512 584 864 429"/>
+      <line x1="512" y1="165" x2="512" y2="859"/>
+    </g>
+
+    <!-- Sculpted Vintage Boarding Pass (640x390), rotated -11 deg around center -->
+    <g transform="translate(512, 512) rotate(-11) translate(-320, -195)" filter="url(#ticket-shadow)">
+      <g clip-path="url(#ticket-clip)">
+        <!-- Left Main Ticket Body -->
+        <rect x="0" y="0" width="456" height="390" fill="url(#ticket-green)"/>
+
+        <!-- Subtle grid lines inside green boarding pass -->
+        <circle cx="112" cy="272" r="145" fill="none" stroke="#8fb3a2" stroke-opacity="0.14" stroke-width="2"/>
+        <circle cx="112" cy="272" r="245" fill="none" stroke="#8fb3a2" stroke-opacity="0.10" stroke-width="2"/>
+
+        <!-- Right Terracotta Tear-Off Stub -->
+        <rect x="456" y="0" width="184" height="390" fill="url(#ticket-stub)"/>
+
+        <!-- Subtle top highlight on ticket -->
+        <rect x="0" y="0" width="640" height="6" fill="#ffffff" fill-opacity="0.14"/>
+
+        <!-- Perforation tear line at x=456 -->
+        <line x1="456" y1="26" x2="456" y2="364" stroke="#fffdf8" stroke-opacity="0.58" stroke-width="4" stroke-dasharray="11 11" stroke-linecap="round"/>
+
+        <!-- Flight Arc inside green section: from (108, 245) to (340, 128) -->
+        <path d="M 108 245 Q 204 148 332 130" fill="none" stroke="#fffdf8" stroke-width="11" stroke-dasharray="18 15" stroke-linecap="round" stroke-opacity="0.92"/>
+
+        <!-- Origin beacon dot -->
+        <circle cx="108" cy="245" r="26" fill="#e45f36" fill-opacity="0.32"/>
+        <circle cx="108" cy="245" r="16" fill="#f1784a"/>
+        <circle cx="108" cy="245" r="6.5" fill="#fffdf8"/>
+
+        <!-- Crisp swept-wing ivory airplane at (358, 124), angle -10 deg -->
+        <g transform="translate(358, 124) rotate(-10) scale(0.72)">
+          <path d="M 96 0
+                   C 84 -8, 60 -13, 32 -13
+                   L -30 -98
+                   C -34 -103, -41 -103, -46 -100
+                   L -53 -94
+                   L -14 -12
+                   L -58 -8
+                   L -79 -39
+                   L -92 -39
+                   L -79 -4.5
+                   C -85 -2.5, -88 -1.2, -88 0
+                   C -88 1.2, -85 2.5, -79 4.5
+                   L -92 39
+                   L -79 39
+                   L -58 8
+                   L -14 12
+                   L -53 94
+                   L -46 100
+                   C -41 103, -34 103, -30 98
+                   L 32 13
+                   C 60 13, 84 8, 96 0 Z"
+                fill="#fffdf8"/>
+        </g>
+
+        <!-- Minimal geometric ticket lines at bottom of main pass -->
+        <rect x="82" y="308" width="138" height="12" rx="6" fill="#fffdf8" fill-opacity="0.28"/>
+        <rect x="82" y="332" width="84" height="10" rx="5" fill="#fffdf8" fill-opacity="0.16"/>
+        <rect x="302" y="308" width="96" height="12" rx="6" fill="#f1784a" fill-opacity="0.72"/>
+
+        <!-- Terracotta stub minimal barcode / boarding glyph -->
+        <g fill="#fffdf8">
+          <circle cx="548" cy="112" r="34" fill="#fffdf8" fill-opacity="0.18"/>
+          <circle cx="548" cy="112" r="18" fill="#fffdf8"/>
+          <circle cx="548" cy="112" r="7" fill="#e45f36"/>
+
+          <rect x="504" y="218" width="88" height="10" rx="4" fill-opacity="0.90"/>
+          <rect x="504" y="238" width="88" height="5" rx="2.5" fill-opacity="0.65"/>
+          <rect x="504" y="253" width="88" height="14" rx="4" fill-opacity="0.90"/>
+          <rect x="504" y="277" width="88" height="6" rx="3" fill-opacity="0.65"/>
+          <rect x="504" y="293" width="88" height="11" rx="4" fill-opacity="0.90"/>
+          <rect x="504" y="314" width="88" height="6" rx="3" fill-opacity="0.65"/>
+        </g>
+      </g>
+    </g>
+  </g>
+
+  <!-- Crisp outer definition hairline & inner specular rim -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="none" stroke="#c8d1cb" stroke-opacity="0.42" stroke-width="2"/>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="184.5" fill="none" stroke="url(#paper-rim)" stroke-width="3"/>
 </svg>
