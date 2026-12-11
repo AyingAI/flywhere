@@ -52,15 +52,16 @@ function augmentCliPath() {
   if (additions.length) process.env.PATH = [...additions, currentPath].join(':');
 }
 
-function runFlyaiUtility({ args, model, apiKey, timeout: timeoutMs = 90000 }) {
+function runFlyaiUtility({ command = 'search-flight', args, model, apiKey, timeout: timeoutMs = 90000 }) {
   return new Promise((resolve, reject) => {
     const env = { ...process.env, FLYAI_API_KEY: apiKey };
     delete env.ELECTRON_RUN_AS_NODE;
     if (model) env.MODEL_NAME = model;
+    const subcommand = command === 'search-hotel' ? 'search-hotel' : 'search-flight';
 
     let child;
     try {
-      child = utilityProcess.fork(flyaiRunnerPath(), ['--flywhere-flyai-bundle', bundledFlyaiPath(), 'search-flight', ...args], {
+      child = utilityProcess.fork(flyaiRunnerPath(), ['--flywhere-flyai-bundle', bundledFlyaiPath(), subcommand, ...args], {
         env,
         cwd: app.getPath('userData'),
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -113,7 +114,7 @@ function createWindow() {
     minWidth: 980,
     minHeight: 700,
     title: '飞哪里 FlyWhere',
-    backgroundColor: '#fffdf8',
+    backgroundColor: '#eef2f0',
     show: false,
     webPreferences: {
       devTools: isDevelopment,
