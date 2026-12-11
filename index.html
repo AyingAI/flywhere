@@ -230,7 +230,7 @@
     .price-caption { display:block; color:#505a54; font:400 11px/1.45 'Noto Sans SC',sans-serif; }
     .filter-select { border:1px solid var(--line); background:var(--surface); border-radius:8px; height:34px; padding:0 10px; color:var(--muted); font-size:11px; }
     #editPassengers { cursor:pointer; }
-    .ai-note { color:var(--green); font-size:11px; text-align:right; }
+    .ai-note { color:var(--green); font-size:11px; text-align:right; max-width:420px; overflow-wrap:anywhere; }
     .price-help { min-height:34px; border:1px solid var(--line); border-radius:8px; background:var(--surface); color:var(--muted); padding:0 10px; cursor:pointer; font-size:11px; white-space:nowrap; }
     .price-help[aria-expanded=true] { color:var(--ink); background:var(--green-soft); border-color:#aec3b6; }
     .price-explanation { margin:0; padding:12px 20px; border-bottom:1px solid var(--line); background:#f2f6f2; color:#405447; font-size:12px; line-height:1.7; }
@@ -1120,7 +1120,7 @@
     }
     function priceText(){
       if(hasInternationalResults()) return '价格以人民币显示，按接口单人报价乘以成人数量。标记「税费待确认」的报价可能低于最终价格。同价余票、行李及最终费用以飞猪下单页为准。';
-      return `展示 ${priceCaption()}。按单人票价与费用乘以成人数量估算，同价余票以下单页为准。费用优先使用接口返回值。缺少明细时按航段估算，800 公里及以内 ¥90，超过 800 公里或距离未知 ¥120。修改人数会即时重算。`;
+      return `展示 ${priceCaption()}。按单人票价与费用乘以成人数量估算，同价余票以下单页为准。费用优先使用接口返回值。缺少明细时按航段估算，800 公里及以内 ¥130，超过 800 公里或距离未知 ¥190。修改人数会即时重算。`;
     }
     function renderAiAdvice(){ const panel=$('aiAdvicePanel'),items=Array.isArray(aiAdvice?.advice)?aiAdvice.advice:[],resultsById=new Map(liveResults.map(item=>[resultId(item),item])); const resolved=items.map((advice,index)=>({advice,item:resultsById.get(advice.id),index})).filter(entry=>entry.item).slice(0,3); if(!resolved.length){ panel.hidden=true; panel.classList.remove('map-float','is-collapsed'); panel.innerHTML=''; return; } const expanded=aiAdviceExpanded; panel.hidden=false; panel.classList.toggle('map-float',currentView==='map'&&!isInternationalExploration()); panel.classList.toggle('is-collapsed',!expanded); if(!expanded){ panel.innerHTML='<button class="ai-advice-compact" type="button" data-ai-advice-toggle aria-label="查看 AI 建议" title="查看 AI 建议">AI</button>'; return; } panel.innerHTML=`<div class="ai-advice-head"><div><strong>AI 建议</strong><p>${esc(aiAdvice.summary||'基于当前航班组合给出的三种可选取舍。')}</p></div><div class="ai-advice-actions"><span class="ai-advice-meta">不改变价格排序</span><button class="ai-advice-refresh" type="button" data-ai-advice-refresh>重新生成</button><button class="ai-advice-toggle" type="button" data-ai-advice-toggle aria-expanded="true">收起</button></div></div><div class="ai-advice-grid">${resolved.map(({advice,item,index})=>`<article class="ai-advice-item"><span class="ai-advice-label">${esc(advice.label||['优先考虑','最省钱','少折腾'][index]||'建议')}</span><div class="ai-advice-route"><strong>${esc(item.city)}</strong><b>¥${Number(item.totalPrice||0).toLocaleString()}</b></div><span class="ai-advice-trip">${esc(timingText(item))}</span><p class="ai-advice-reason">${esc(advice.reason||'在当前条件下值得优先比较。')}</p></article>`).join('')}</div>`; }
     function setState(name){

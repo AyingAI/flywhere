@@ -76,3 +76,41 @@ test('non-shell execution keeps arguments literal', async () => {
   const value = 'safe&ver %PATH% "quoted"';
   assert.equal(await execCapture(process.execPath, ['-e', 'process.stdout.write(process.argv[1])', value]), value);
 });
+
+test('execCapture closes stdin even when input is omitted', async () => {
+  const { execCapture } = loadCli(process.platform);
+  const result = await execCapture(
+    process.execPath,
+    ['-e', 'process.stdin.resume(); process.stdin.on("end", () => process.stdout.write("EOF_OK"));'],
+    { timeout: 3000 }
+  );
+  assert.equal(result, 'EOF_OK');
+});
+
+test('execCapture timeout/empty-stderr error hides command arguments and prompt', async () => {
+  const { execCapture } = loadCli('darwin', (_file, _args, _options, callback) => {
+    const error = new Error('Command failed: pi secret-prompt');
+    error.killed = true;
+    error.signal = 'SIGTERM';
+    callback(error, '', '');
+  });
+  await assert.rejects(
+    execCapture('pi', ['--print', 'secret-prompt']),
+    error => /执行超时/.test(error.message) && !error.message.includes('secret-prompt') && !error.message.includes('Command failed')
+  );
+});
+
+test('Pi CLI on non-Windows uses --no-tools and passes prompt only via stdin', async () => {
+  let command, spawnArgs, input;
+  const { runAiCli } = loadCli('darwin', (file, args, _options, callback) => {
+    command = file;
+    spawnArgs = args;
+    callback(null, '{"advice":[]}', '');
+    return { stdin: { end: value => { input = value; } } };
+  });
+  const prompt = '航班建议提示词';
+  assert.equal(await runAiCli(prompt, 'pi', 'deepseek-v4.1-flash'), '{"advice":[]}');
+  assert.equal(command, 'pi');
+  assert.deepEqual(Array.from(spawnArgs), ['--print', '--no-session', '--no-tools', '--model', 'deepseek-v4.1-flash']);
+  assert.equal(input, prompt);
+});

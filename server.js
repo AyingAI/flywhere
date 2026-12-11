@@ -127,10 +127,17 @@ function execCapture(command, args, options = {}) {
       return `"${arg.replace(/(\\+)$/, '$1$1')}"`;
     }).join(' ') : command;
     const child = execFile(shellCommand, options.shell ? [] : args, { timeout: options.timeout || 10000, maxBuffer: options.maxBuffer || 4 * 1024 * 1024, env: options.env || process.env, cwd: __dirname, shell: options.shell }, (error, stdout, stderr) => {
-      if (error) return reject(new Error(String(stderr || stdout || error.message).trim()));
+      if (error) {
+        const output = String(stderr || stdout || '').trim();
+        if (output) return reject(new Error(output));
+        if (error.killed || error.code === 'ETIMEDOUT') return reject(new Error(`${command} 执行超时（timed out）`));
+        const reason = error.signal ? `信号 ${error.signal}` : error.code ? `错误码 ${error.code}` : '未知错误';
+        return reject(new Error(`${command} 执行失败（${reason}）`));
+      }
       resolve(String(stdout || stderr).trim());
     });
-    if (options.input !== undefined) child.stdin?.end(options.input);
+    if (options.input !== undefined) child?.stdin?.end(options.input);
+    else child?.stdin?.end();
   });
 }
 
@@ -1032,10 +1039,9 @@ async function runAiCli(prompt, cli, model) {
     return spawnCli(args);
   }
   if (cli === 'pi') {
-    const args = ['--print', '--no-session', '--tools', 'read,grep,find,ls'];
+    const args = ['--print', '--no-session', '--no-tools'];
     if (model) args.push('--model', model);
-    if (!promptViaStdin) args.push(prompt);
-    return spawnCli(args);
+    return execCapture(cli, args, { timeout: 90000, shell: cliSpawnShell, input: prompt });
   }
   if (cli === 'kimi') {
     const args = promptViaStdin ? ['--print', '--plan', '--output-format', 'text'] : ['--plan', '--prompt', prompt, '--output-format', 'text'];
@@ -1065,6 +1071,32 @@ function normalizeAiAdvice(result, candidates) {
   return { summary: String(result?.summary || '').slice(0, 120), advice };
 }
 
+function compactAiCandidate(item) {
+  return {
+    id: item.id,
+    city: item.city,
+    totalPrice: item.totalPrice,
+    perPerson: item.perPerson,
+    fare: item.fare,
+    fees: item.fees,
+    feesPending: Boolean(item.feesPending),
+    direct: Boolean(item.direct),
+    outboundDirect: item.outboundDirect,
+    inboundDirect: item.inboundDirect,
+    duration: item.duration,
+    journeyDuration: item.journeyDuration,
+    transferWait: item.transferWait,
+    airline: item.airline,
+    out: item.out,
+    outArr: item.outArr,
+    back: item.back,
+    backArr: item.backArr,
+    outDepartureAirport: item.outDepartureAirport?.code || item.outDepartureAirport?.name || undefined,
+    backArrivalAirport: item.backArrivalAirport?.code || item.backArrivalAirport?.name || undefined,
+    rank: item.rank
+  };
+}
+
 async function aiAdvice(payload) {
   const mode = localConfig.aiMode || 'api';
   const model = payload.model || effective('MODEL_NAME');
@@ -1073,7 +1105,7 @@ async function aiAdvice(payload) {
   const fareGuidance = candidates.some(item => item.feesPending)
     ? ' feesPending 为 true 时，价格是税费待确认的报价。最低价建议写作“报价较低”，理由中注明税费待确认。'
     : '';
-  const prompt = `你是机票决策助手。请分析以下真实航班候选，为用户给出可并列比较的建议。不要筛选、不要修改排序、不要创造或推测数据。请从候选中分别选择：优先考虑（平衡总价、总行程、直飞）、最省钱（总价最低）、少折腾（优先直飞和较短总行程；没有直飞时说明取舍）。仅返回 JSON：{"summary":"一句不超过50字的整体建议","advice":[{"label":"优先考虑","id":"候选id","reason":"不超过40字，具体说明价格、时长、直飞等取舍"},{"label":"最省钱","id":"候选id","reason":"不超过40字"},{"label":"少折腾","id":"候选id","reason":"不超过40字"}]}。每个 id 必须来自候选中的 id；候选不足三个时允许复用。不要把“已配对”当作理由。${fareGuidance}候选：${JSON.stringify(candidates)}。`;
+  const prompt = `你是机票决策助手。请分析以下真实航班候选，为用户给出可并列比较的建议。不要筛选、不要修改排序、不要创造或推测数据。请从候选中分别选择：优先考虑（平衡总价、总行程、直飞）、最省钱（总价最低）、少折腾（优先直飞和较短总行程；没有直飞时说明取舍）。仅返回 JSON：{"summary":"一句不超过50字的整体建议","advice":[{"label":"优先考虑","id":"候选id","reason":"不超过40字，具体说明价格、时长、直飞等取舍"},{"label":"最省钱","id":"候选id","reason":"不超过40字"},{"label":"少折腾","id":"候选id","reason":"不超过40字"}]}。每个 id 必须来自候选中的 id；候选不足三个时允许复用。不要把“已配对”当作理由。${fareGuidance}候选：${JSON.stringify(candidates.map(compactAiCandidate))}。`;
   if (mode === 'cli') {
     const cli = localConfig.aiCli || 'codex';
     const result = normalizeAiAdvice(parseAiJson(await runAiCli(prompt, cli, model)), candidates);
