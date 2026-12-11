@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
-const { startServer, estimatedSegmentFeeForDistance, parseMaskedHotelPrice, annotateDeals, upcomingWeekends } = require('../server');
+const { startServer, estimatedSegmentFeeForDistance, parseMaskedHotelPrice, annotateDeals, upcomingWeekends, isOpenCodeUrl } = require('../server');
 
 test('saved credentials are restricted to the configured AI endpoint', async () => {
   const { mkdtemp, rm } = require('node:fs/promises');
@@ -913,6 +913,105 @@ test('ai-advice omits temperature, falls back to responses API, and surfaces HTT
     const errData = await errRes.json();
     assert.equal(errRes.status, 502);
     assert.match(errData.error, /HTTP 400：Invalid model id/);
+  } finally {
+    const exited = once(child, 'exit');
+    child.kill();
+    await exited;
+    await new Promise(resolve => provider.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('ai-advice sends FlyWhere User-Agent and x-opencode-session for OpenCode Go or proxies requesting it', async () => {
+  const { mkdtemp, rm } = require('node:fs/promises');
+  const { tmpdir } = require('node:os');
+  const { join } = require('node:path');
+  const { spawn } = require('node:child_process');
+  const { once } = require('node:events');
+  const { version } = require('../package.json');
+
+  assert.equal(isOpenCodeUrl('https://opencode.ai/zen/go/v1/chat/completions'), true);
+  assert.equal(isOpenCodeUrl('https://opencode.ai/inference/go/v1/chat/completions'), true);
+  assert.equal(isOpenCodeUrl('https://proxy.example.com/zen/go/v1/chat/completions'), true);
+  assert.equal(isOpenCodeUrl('https://api.openai.com/v1/chat/completions'), false);
+
+  const directory = await mkdtemp(join(tmpdir(), 'flywhere-opencode-session-'));
+  const requests = [];
+  const provider = http.createServer((request, response) => {
+    let body = '';
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', () => {
+      const sessionHeader = request.headers['x-opencode-session'];
+      const userAgent = request.headers['user-agent'];
+      requests.push({ url: request.url, userAgent, sessionHeader });
+      response.setHeader('Content-Type', 'application/json');
+      if (!sessionHeader) {
+        response.statusCode = 400;
+        return response.end(JSON.stringify({
+          error: { message: 'Request is missing x-opencode-session and cannot be routed efficiently.' }
+        }));
+      }
+      return response.end(JSON.stringify({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              summary: '已携带会话标识返回建议。',
+              advice: [{ label: '优先考虑', id: 'c1', reason: '价格低且直飞' }]
+            })
+          }
+        }]
+      }));
+    });
+  });
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  const providerUrl = `http://127.0.0.1:${provider.address().port}`;
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: join(__dirname, '..'),
+    env: {
+      ...process.env, HOST: '127.0.0.1', PORT: '0',
+      FLYWHERE_CONFIG_PATH: join(directory, 'settings.json'),
+      AI_BASE_URL: `${providerUrl}/v1`, AI_API_KEY: 'test-key', MODEL_NAME: 'kimi-k2.5'
+    }
+  });
+  try {
+    const [stdout] = await once(child.stdout, 'data');
+    const url = stdout.toString().match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
+    assert.ok(url);
+
+    const proxyRes = await fetch(`${url}/api/ai-advice`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: url },
+      body: JSON.stringify({ results: [{ id: 'c1', city: '长沙', code: 'CSX', date: '2026-12-18', totalPrice: 780, direct: true }] })
+    });
+    const proxyData = await proxyRes.json();
+    assert.equal(proxyRes.status, 200);
+    assert.equal(proxyData.summary, '已携带会话标识返回建议。');
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0].url, '/v1/chat/completions');
+    assert.equal(requests[0].userAgent, `FlyWhere/${version}`);
+    assert.equal(requests[0].sessionHeader, undefined);
+    assert.equal(requests[1].url, '/v1/chat/completions');
+    assert.equal(requests[1].userAgent, `FlyWhere/${version}`);
+    assert.match(String(requests[1].sessionHeader), /^ses_[a-f0-9]{24}$/);
+
+    const saveRes = await fetch(`${url}/api/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: url },
+      body: JSON.stringify({ aiBaseUrl: `${providerUrl}/zen/go/v1`, aiApiKey: 'test-key', model: 'kimi-k2.5' })
+    });
+    assert.equal(saveRes.status, 200);
+
+    const directRes = await fetch(`${url}/api/ai-advice`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: url },
+      body: JSON.stringify({ results: [{ id: 'c1', city: '长沙', code: 'CSX', date: '2026-12-18', totalPrice: 780, direct: true }] })
+    });
+    assert.equal(directRes.status, 200);
+    assert.equal(requests.length, 3);
+    assert.equal(requests[2].url, '/zen/go/v1/chat/completions');
+    assert.equal(requests[2].userAgent, `FlyWhere/${version}`);
+    assert.match(String(requests[2].sessionHeader), /^ses_[a-f0-9]{24}$/);
   } finally {
     const exited = once(child, 'exit');
     child.kill();

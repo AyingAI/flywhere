@@ -3,8 +3,11 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { execFile, execFileSync } = require('child_process');
-const { createHash } = require('node:crypto');
+const { createHash, randomBytes } = require('node:crypto');
 const internationalDestinations = require('./assets/international-destinations');
+const appVersion = require('./package.json').version || '0.0.0';
+const appUserAgent = `FlyWhere/${appVersion}`;
+const opencodeSessionId = `ses_${randomBytes(12).toString('hex')}`;
 
 loadEnv();
 const defaultPort = Number(process.env.PORT || 4173);
@@ -559,6 +562,26 @@ function openAiCompatibleUrl(pathname, overrideBaseUrl) {
   return `${normalizedAiBaseUrl(baseUrl)}/${pathname}`;
 }
 
+function isOpenCodeUrl(targetUrl) {
+  try {
+    const { hostname, pathname } = new URL(targetUrl);
+    const host = hostname.toLowerCase();
+    return host === 'opencode.ai' || host.endsWith('.opencode.ai') || /\/(?:zen|inference)\/go(?:\/|$)/i.test(pathname);
+  } catch { return false; }
+}
+
+function openAiHeaders(targetUrl, apiKey, options = {}) {
+  const headers = {
+    Authorization: `Bearer ${apiKey}`,
+    'User-Agent': appUserAgent
+  };
+  if (options.json) headers['Content-Type'] = 'application/json';
+  if (options.includeOpenCodeSession || isOpenCodeUrl(targetUrl)) {
+    headers['x-opencode-session'] = opencodeSessionId;
+  }
+  return headers;
+}
+
 async function extractApiErrorDetail(response) {
   try {
     const raw = (await response.text()).trim();
@@ -566,9 +589,9 @@ async function extractApiErrorDetail(response) {
     try {
       const parsed = JSON.parse(raw);
       const message = parsed?.error?.message || parsed?.message || parsed?.error || '';
-      if (typeof message === 'string' && message.trim()) return message.replace(/\s+/g, ' ').trim().slice(0, 140);
+      if (typeof message === 'string' && message.trim()) return message.replace(/\s+/g, ' ').trim().slice(0, 220);
     } catch {}
-    return raw.replace(/\s+/g, ' ').trim().slice(0, 140);
+    return raw.replace(/\s+/g, ' ').trim().slice(0, 220);
   } catch { return ''; }
 }
 
@@ -577,8 +600,9 @@ async function listModels(options = {}) {
   if (useConfigured && modelsCache.expiresAt > Date.now()) return modelsCache.models;
   const apiKey = String(useConfigured ? effective('AI_API_KEY') : options.apiKey || '').trim();
   if (!apiKey) throw new Error('未配置 AI API Key');
-  const response = await fetch(openAiCompatibleUrl('models', useConfigured ? undefined : options.baseUrl), {
-    headers: { Authorization: `Bearer ${apiKey}` }, redirect: 'error', signal: AbortSignal.timeout(15000)
+  const targetUrl = openAiCompatibleUrl('models', useConfigured ? undefined : options.baseUrl);
+  const response = await fetch(targetUrl, {
+    headers: openAiHeaders(targetUrl, apiKey), redirect: 'error', signal: AbortSignal.timeout(15000)
   });
   if (!response.ok) {
     const detail = await extractApiErrorDetail(response);
@@ -1720,30 +1744,51 @@ async function aiAdvice(payload) {
   const apiKey = effective('AI_API_KEY');
   if (!apiKey) throw new Error('未配置 OpenAI 兼容接口地址或 API Key');
   if (!model) throw new Error('请选择一个 AI 模型');
-  const response = await fetch(openAiCompatibleUrl('chat/completions'), {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }] }),
-    redirect: 'error', signal: AbortSignal.timeout(90000)
+  const chatUrl = openAiCompatibleUrl('chat/completions');
+  let includeOpenCodeSession = isOpenCodeUrl(chatUrl);
+  const postAi = (url, body) => fetch(url, {
+    method: 'POST',
+    headers: openAiHeaders(url, apiKey, { json: true, includeOpenCodeSession }),
+    body: JSON.stringify(body),
+    redirect: 'error',
+    signal: AbortSignal.timeout(90000)
   });
+  let response = await postAi(chatUrl, { model, messages: [{ role: 'user', content: prompt }] });
   let content = '';
   if (response.ok) {
     const data = await response.json();
     content = data?.choices?.[0]?.message?.content || extractResponsesText(data);
   } else {
-    const detail = await extractApiErrorDetail(response);
-    if ((response.status === 400 || response.status === 404) && /responses|not a chat model|chat\/completions/i.test(detail)) {
-      const respApi = await fetch(openAiCompatibleUrl('responses'), {
-        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify({ model, input: prompt }),
-        redirect: 'error', signal: AbortSignal.timeout(90000)
-      });
-      if (!respApi.ok) {
-        const respDetail = await extractApiErrorDetail(respApi);
-        throw new Error(respDetail ? `AI 建议请求失败（HTTP ${respApi.status}：${respDetail}）` : `AI 建议请求失败（HTTP ${respApi.status}）`);
+    let detail = await extractApiErrorDetail(response);
+    if (response.status === 400 && !includeOpenCodeSession && /x-opencode-session/i.test(detail)) {
+      includeOpenCodeSession = true;
+      response = await postAi(chatUrl, { model, messages: [{ role: 'user', content: prompt }] });
+      if (response.ok) {
+        const data = await response.json();
+        content = data?.choices?.[0]?.message?.content || extractResponsesText(data);
+      } else {
+        detail = await extractApiErrorDetail(response);
       }
-      content = extractResponsesText(await respApi.json());
-    } else {
-      throw new Error(detail ? `AI 建议请求失败（HTTP ${response.status}：${detail}）` : `AI 建议请求失败（HTTP ${response.status}）`);
+    }
+    if (!response.ok) {
+      if ((response.status === 400 || response.status === 404) && /responses|not a chat model|chat\/completions/i.test(detail)) {
+        const responsesUrl = openAiCompatibleUrl('responses');
+        let respApi = await postAi(responsesUrl, { model, input: prompt });
+        if (!respApi.ok) {
+          let respDetail = await extractApiErrorDetail(respApi);
+          if (respApi.status === 400 && !includeOpenCodeSession && /x-opencode-session/i.test(respDetail)) {
+            includeOpenCodeSession = true;
+            respApi = await postAi(responsesUrl, { model, input: prompt });
+            if (!respApi.ok) respDetail = await extractApiErrorDetail(respApi);
+          }
+          if (!respApi.ok) {
+            throw new Error(respDetail ? `AI 建议请求失败（HTTP ${respApi.status}：${respDetail}）` : `AI 建议请求失败（HTTP ${respApi.status}）`);
+          }
+        }
+        content = extractResponsesText(await respApi.json());
+      } else {
+        throw new Error(detail ? `AI 建议请求失败（HTTP ${response.status}：${detail}）` : `AI 建议请求失败（HTTP ${response.status}）`);
+      }
     }
   }
   const result = normalizeAiAdvice(parseAiJson(content), candidates);
@@ -2091,4 +2136,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { startServer, estimatedSegmentFeeForDistance, parseMaskedHotelPrice, annotateDeals, upcomingWeekends };
+module.exports = { startServer, estimatedSegmentFeeForDistance, parseMaskedHotelPrice, annotateDeals, upcomingWeekends, isOpenCodeUrl };
