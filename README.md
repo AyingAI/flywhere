@@ -66,14 +66,14 @@ npm start
 
 ## 桌面应用与本地构建
 
-桌面安装包和 SHA-256 校验文件见 [v0.4.3 Release](https://github.com/AyingAI/flywhere/releases/tag/v0.4.3)（全部版本见 [GitHub Releases](https://github.com/AyingAI/flywhere/releases)）：
+桌面安装包和 SHA-256 校验文件见 [v0.4.4 Release](https://github.com/AyingAI/flywhere/releases/tag/v0.4.4)（全部版本见 [GitHub Releases](https://github.com/AyingAI/flywhere/releases)）：
 
 | 平台 | 安装包 | 适用系统 |
 | --- | --- | --- |
-| macOS | [FlyWhere-0.4.3-universal.dmg](https://github.com/AyingAI/flywhere/releases/download/v0.4.3/FlyWhere-0.4.3-universal.dmg) | macOS 12+，Intel 与 Apple Silicon |
-| Windows | [FlyWhere-0.4.3-x64.exe](https://github.com/AyingAI/flywhere/releases/download/v0.4.3/FlyWhere-0.4.3-x64.exe) | Windows 10/11 x64 |
+| macOS | [FlyWhere-0.4.4-universal.dmg](https://github.com/AyingAI/flywhere/releases/download/v0.4.4/FlyWhere-0.4.4-universal.dmg) | macOS 12+，Intel 与 Apple Silicon |
+| Windows | [FlyWhere-0.4.4-x64.exe](https://github.com/AyingAI/flywhere/releases/download/v0.4.4/FlyWhere-0.4.4-x64.exe) | Windows 10/11 x64 |
 
-桌面版内置 Node.js 运行环境与 `@fly-ai/flyai-cli`，不需要另装命令行工具。设置保存在系统用户数据目录的 `data/settings.json`（macOS：`~/Library/Application Support/飞哪里 FlyWhere/`；Windows：`%APPDATA%\飞哪里 FlyWhere\`），API Key 使用 Electron `safeStorage` 加密存储。当前安装包未做商业代码签名与公证，首次打开按系统提示允许运行即可，请仅从本仓库 Release 页下载并核对 `SHA256SUMS.txt`。
+桌面版内置 Node.js 运行环境与 `@fly-ai/flyai-cli`，不需要另装命令行工具。设置保存在系统用户数据目录的 `data/settings.json`（macOS：`~/Library/Application Support/飞哪里 FlyWhere/`；Windows：`%APPDATA%\飞哪里 FlyWhere\`），API Key 使用 Electron `safeStorage` 加密存储。macOS 安装包已包含 Ad-hoc 签名（无商业 Apple Developer ID 签名与公证）；首次打开如遇 macOS 安全提示，可在「系统设置 → 隐私与安全性」点击「仍要打开」，或执行 `xattr -cr "/Applications/飞哪里 FlyWhere.app"` 后启动。请仅从本仓库 Release 页下载并核对 `SHA256SUMS.txt`。
 
 如需在本地打包桌面应用：
 

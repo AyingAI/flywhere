@@ -34,9 +34,10 @@ module.exports = {
     category: 'public.app-category.travel',
     icon: 'assets/app-icon.icns',
     target: 'dmg',
-    hardenedRuntime: true,
+    hardenedRuntime: shouldSign,
     gatekeeperAssess: false,
-    identity: shouldSign ? 'Developer ID Application' : null,
+    identity: shouldSign ? 'Developer ID Application' : '-',
+    timestamp: shouldSign ? undefined : 'none',
     notarize: shouldNotarize ? {
       appleId: process.env.APPLE_ID,
       appleIdPassword: process.env.APPLE_APP_PASSWORD,
