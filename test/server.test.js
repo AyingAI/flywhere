@@ -839,3 +839,85 @@ test('ai-advice forwards focus and weather context to the AI provider', async ()
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('ai-advice omits temperature, falls back to responses API, and surfaces HTTP 400 details', async () => {
+  const { mkdtemp, rm } = require('node:fs/promises');
+  const { tmpdir } = require('node:os');
+  const { join } = require('node:path');
+  const { spawn } = require('node:child_process');
+  const { once } = require('node:events');
+  const directory = await mkdtemp(join(tmpdir(), 'flywhere-ai-compat-'));
+  let mode = 'responses-fallback';
+  const requests = [];
+  const provider = http.createServer((request, response) => {
+    let body = '';
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', () => {
+      const parsed = body ? JSON.parse(body) : {};
+      requests.push({ url: request.url, hasTemp: Object.hasOwn(parsed, 'temperature') });
+      response.setHeader('Content-Type', 'application/json');
+      if (Object.hasOwn(parsed, 'temperature')) {
+        response.statusCode = 400;
+        return response.end(JSON.stringify({ error: { message: 'Unsupported parameter: temperature' } }));
+      }
+      if (mode === 'responses-fallback' && request.url === '/api/v4/chat/completions') {
+        response.statusCode = 400;
+        return response.end(JSON.stringify({ error: { message: 'This model only works on v1/responses endpoint' } }));
+      }
+      if (mode === 'responses-fallback' && request.url === '/api/v4/responses') {
+        return response.end(JSON.stringify({
+          output_text: JSON.stringify({
+            summary: '已自动兼容 Responses 接口。',
+            advice: [{ label: '优先考虑', id: 'c1', reason: '价格低且直飞' }]
+          })
+        }));
+      }
+      response.statusCode = 400;
+      return response.end(JSON.stringify({ error: { message: 'Invalid model id' } }));
+    });
+  });
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  const providerUrl = `http://127.0.0.1:${provider.address().port}`;
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: join(__dirname, '..'),
+    env: {
+      ...process.env, HOST: '127.0.0.1', PORT: '0',
+      FLYWHERE_CONFIG_PATH: join(directory, 'settings.json'),
+      AI_BASE_URL: `${providerUrl}/api/v4/chat/completions`, AI_API_KEY: 'test-key', MODEL_NAME: 'gpt-5-mini'
+    }
+  });
+  try {
+    const [stdout] = await once(child.stdout, 'data');
+    const url = stdout.toString().match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
+    assert.ok(url);
+    const okRes = await fetch(`${url}/api/ai-advice`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: url },
+      body: JSON.stringify({ results: [{ id: 'c1', city: '长沙', code: 'CSX', date: '2026-12-18', totalPrice: 780, direct: true }] })
+    });
+    const okData = await okRes.json();
+    assert.equal(okRes.status, 200);
+    assert.equal(okData.summary, '已自动兼容 Responses 接口。');
+    assert.deepEqual(requests, [
+      { url: '/api/v4/chat/completions', hasTemp: false },
+      { url: '/api/v4/responses', hasTemp: false }
+    ]);
+
+    mode = 'error-detail';
+    const errRes = await fetch(`${url}/api/ai-advice`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: url },
+      body: JSON.stringify({ results: [{ id: 'c1', city: '长沙', code: 'CSX', date: '2026-12-18', totalPrice: 780, direct: true }] })
+    });
+    const errData = await errRes.json();
+    assert.equal(errRes.status, 502);
+    assert.match(errData.error, /HTTP 400：Invalid model id/);
+  } finally {
+    const exited = once(child, 'exit');
+    child.kill();
+    await exited;
+    await new Promise(resolve => provider.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  }
+});

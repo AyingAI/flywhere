@@ -2,7 +2,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { execFile } = require('child_process');
+const { execFile, execFileSync } = require('child_process');
 const { createHash } = require('node:crypto');
 const internationalDestinations = require('./assets/international-destinations');
 
@@ -121,13 +121,87 @@ function writeLocalConfig(next) {
   modelsCache = { expiresAt: 0, models: [] };
 }
 
+function safeExecCwd() {
+  if (!String(__dirname || '').includes('.asar')) {
+    try { if (fs.statSync(__dirname).isDirectory()) return __dirname; } catch {}
+  }
+  const configDir = path.dirname(configPath);
+  try { if (fs.statSync(configDir).isDirectory()) return configDir; } catch {}
+  return os.homedir();
+}
+
+let shellPathLoaded = false;
+function versionedBinDirs(baseDir) {
+  try {
+    return fs.readdirSync(baseDir)
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+      .map(entry => path.join(baseDir, entry, 'bin'));
+  } catch { return []; }
+}
+
+function ensureCliPath() {
+  if (process.platform === 'win32') return;
+  const home = os.homedir();
+  const extraPaths = [];
+  if (!shellPathLoaded && typeof execFileSync === 'function') {
+    shellPathLoaded = true;
+    try {
+      const shell = process.env.SHELL || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/sh');
+      const shellPath = execFileSync(shell, ['-lc', 'printf %s "$PATH"'], {
+        timeout: 2500, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']
+      }).trim();
+      if (shellPath) extraPaths.push(...shellPath.split(path.delimiter).filter(Boolean));
+    } catch {}
+  }
+  extraPaths.push(
+    '/opt/homebrew/bin',
+    '/opt/homebrew/sbin',
+    '/usr/local/bin',
+    '/usr/local/sbin',
+    '/opt/local/bin',
+    path.join(home, '.local', 'bin'),
+    path.join(home, '.npm-global', 'bin'),
+    path.join(home, '.volta', 'bin'),
+    path.join(home, '.asdf', 'shims'),
+    path.join(home, '.local', 'share', 'mise', 'shims'),
+    path.join(home, '.nodenv', 'shims'),
+    path.join(home, 'Library', 'pnpm'),
+    path.join(home, '.local', 'share', 'pnpm'),
+    path.join(home, '.yarn', 'bin'),
+    path.join(home, '.config', 'yarn', 'global', 'node_modules', '.bin'),
+    path.join(home, '.opencode', 'bin'),
+    path.join(home, '.bun', 'bin'),
+    path.join(home, '.cargo', 'bin'),
+    path.join(home, '.pyenv', 'shims'),
+    ...versionedBinDirs(path.join(home, '.nvm', 'versions', 'node')),
+    ...versionedBinDirs(path.join(home, '.local', 'share', 'fnm', 'node-versions')).map(dir => path.join(path.dirname(dir), 'installation', 'bin')),
+    ...versionedBinDirs(path.join(home, 'Library', 'Application Support', 'fnm', 'node-versions')).map(dir => path.join(path.dirname(dir), 'installation', 'bin')),
+    '/Applications/ChatGPT.app/Contents/Resources'
+  );
+  const currentEntries = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  const seen = new Set(currentEntries);
+  const additions = [];
+  for (const dir of extraPaths) {
+    if (!dir || seen.has(dir)) continue;
+    try {
+      if (fs.statSync(dir).isDirectory()) {
+        seen.add(dir);
+        additions.push(dir);
+      }
+    } catch {}
+  }
+  if (additions.length) {
+    process.env.PATH = [...currentEntries, ...additions].join(path.delimiter);
+  }
+}
+
 function execCapture(command, args, options = {}) {
   return new Promise((resolve, reject) => {
     const shellCommand = options.shell ? [command, ...args].map(arg => {
       if (typeof arg !== 'string' || /[\x00-\x1f"%!^&|<>]/.test(arg)) throw new Error('CLI 参数包含不支持的命令行字符');
       return `"${arg.replace(/(\\+)$/, '$1$1')}"`;
     }).join(' ') : command;
-    const child = execFile(shellCommand, options.shell ? [] : args, { timeout: options.timeout || 10000, maxBuffer: options.maxBuffer || 4 * 1024 * 1024, env: options.env || process.env, cwd: __dirname, shell: options.shell }, (error, stdout, stderr) => {
+    const child = execFile(shellCommand, options.shell ? [] : args, { timeout: options.timeout || 10000, maxBuffer: options.maxBuffer || 4 * 1024 * 1024, env: options.env || process.env, cwd: options.cwd || safeExecCwd(), shell: options.shell }, (error, stdout, stderr) => {
       if (error) {
         const output = String(stderr || stdout || '').trim();
         if (output) return reject(new Error(output));
@@ -188,9 +262,14 @@ function hasEnvironmentCredential(names) {
 async function cliAuthorization(id) {
   const home = os.homedir();
   if (id === 'codex') {
-    const output = await execCapture('codex', ['login', 'status'], { shell: cliSpawnShell });
-    const authenticated = /logged in/i.test(output);
-    return { authenticated, authDetail: authenticated ? output.replace(/^Logged in using\s*/i, '已通过 ') : '尚未登录' };
+    try {
+      const output = await execCapture('codex', ['login', 'status'], { shell: cliSpawnShell });
+      const authenticated = /logged in/i.test(output);
+      return { authenticated, authDetail: authenticated ? output.replace(/^Logged in using\s*/i, '已通过 ') : '尚未登录' };
+    } catch {
+      const authenticated = hasFileContent(path.join(home, '.codex', 'auth.json'));
+      return { authenticated, authDetail: authenticated ? '已发现本地授权凭据' : '尚未登录' };
+    }
   }
   if (id === 'claude') {
     const output = await execCapture('claude', ['auth', 'status'], { shell: cliSpawnShell });
@@ -203,7 +282,7 @@ async function cliAuthorization(id) {
     return { authenticated, authDetail: authenticated ? '已发现本地授权凭据' : '已安装，请先在终端完成登录' };
   }
   if (id === 'pi') {
-    const authenticated = hasEnvironmentCredential(['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GOOGLE_API_KEY', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY', 'XAI_API_KEY']) || hasFileContent(path.join(home, '.pi', 'agent', 'auth.json'));
+    const authenticated = hasEnvironmentCredential(['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GOOGLE_API_KEY', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY', 'XAI_API_KEY', 'DEEPSEEK_API_KEY', 'OPENCODE_API_KEY', 'KIMI_API_KEY', 'MOONSHOT_API_KEY', 'ZAI_API_KEY', 'MINIMAX_API_KEY']) || hasFileContent(path.join(home, '.pi', 'agent', 'auth.json'));
     return { authenticated, authDetail: authenticated ? '已发现本地授权凭据' : '已安装，请在 Pi 中执行 /login' };
   }
   if (id === 'kimi') {
@@ -221,23 +300,31 @@ async function cliAuthorization(id) {
 }
 
 async function detectCli(id) {
+  ensureCliPath();
   const definition = cliDefinitions[id];
-  let executable; let version;
+  let executable = '';
+  let version = '';
   try {
-    executable = await execCapture(pathLocator, [definition.command]);
-    version = (await execCapture(definition.command, ['--version'], { shell: cliSpawnShell })).split('\n')[0];
+    executable = (await execCapture(pathLocator, [definition.command])).split(/\r?\n/)[0].trim();
   } catch {
     return { id, label: definition.label, installed: false, authenticated: false, version: '', path: '', authDetail: '未安装', loginCommand: definition.loginCommand };
   }
+  if (!executable) {
+    return { id, label: definition.label, installed: false, authenticated: false, version: '', path: '', authDetail: '未安装', loginCommand: definition.loginCommand };
+  }
+  try {
+    version = (await execCapture(definition.command, ['--version'], { timeout: 5000, shell: cliSpawnShell })).split(/\r?\n/)[0].trim();
+  } catch {}
   try {
     const { authenticated, authDetail } = await cliAuthorization(id);
     return { id, label: definition.label, installed: true, authenticated, version, path: executable, authDetail, loginCommand: definition.loginCommand };
-  } catch (error) {
+  } catch {
     return { id, label: definition.label, installed: true, authenticated: false, version, path: executable, authDetail: '已安装，尚未登录', loginCommand: definition.loginCommand };
   }
 }
 
 async function publicSettings() {
+  ensureCliPath();
   const detectedCli = await Promise.all(Object.keys(cliDefinitions).map(detectCli));
   const cli = detectedCli.map(({ path: _localPath, ...status }) => status);
   let flyaiCliInstalled = Boolean(bundledFlyaiPath && fs.existsSync(bundledFlyaiPath));
@@ -266,8 +353,8 @@ function normalizedAiBaseUrl(value) {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
     throw new Error('接口地址需使用 HTTP 或 HTTPS，且只包含域名、端口和路径');
   }
-  const base = url.href.replace(/\/+$/, '');
-  return base.endsWith('/v1') ? base : `${base}/v1`;
+  const base = url.href.replace(/\/+$/, '').replace(/\/(?:chat\/completions|responses|models)$/i, '');
+  return /\/v\d+$/i.test(base) ? base : `${base}/v1`;
 }
 
 function sameAiEndpoint(first, second) {
@@ -472,6 +559,19 @@ function openAiCompatibleUrl(pathname, overrideBaseUrl) {
   return `${normalizedAiBaseUrl(baseUrl)}/${pathname}`;
 }
 
+async function extractApiErrorDetail(response) {
+  try {
+    const raw = (await response.text()).trim();
+    if (!raw) return '';
+    try {
+      const parsed = JSON.parse(raw);
+      const message = parsed?.error?.message || parsed?.message || parsed?.error || '';
+      if (typeof message === 'string' && message.trim()) return message.replace(/\s+/g, ' ').trim().slice(0, 140);
+    } catch {}
+    return raw.replace(/\s+/g, ' ').trim().slice(0, 140);
+  } catch { return ''; }
+}
+
 async function listModels(options = {}) {
   const useConfigured = options.baseUrl === undefined && options.apiKey === undefined;
   if (useConfigured && modelsCache.expiresAt > Date.now()) return modelsCache.models;
@@ -480,7 +580,10 @@ async function listModels(options = {}) {
   const response = await fetch(openAiCompatibleUrl('models', useConfigured ? undefined : options.baseUrl), {
     headers: { Authorization: `Bearer ${apiKey}` }, redirect: 'error', signal: AbortSignal.timeout(15000)
   });
-  if (!response.ok) throw new Error(`模型列表请求失败（HTTP ${response.status}）`);
+  if (!response.ok) {
+    const detail = await extractApiErrorDetail(response);
+    throw new Error(detail ? `模型列表请求失败（HTTP ${response.status}：${detail}）` : `模型列表请求失败（HTTP ${response.status}）`);
+  }
   const payload = await response.json();
   const models = (Array.isArray(payload?.data) ? payload.data : [])
     .filter(model => model?.id)
@@ -1561,11 +1664,46 @@ function compactAiCandidate(item, weatherByCode) {
   };
 }
 
+function selectAiCandidates(candidates, limit = 30) {
+  if (candidates.length <= limit) return candidates;
+  const selected = [];
+  const seenIds = new Set();
+  const seenCities = new Set();
+  const sorted = [...candidates].sort((a, b) => Number(a.totalPrice || 0) - Number(b.totalPrice || 0));
+  for (const item of sorted) {
+    if (seenCities.has(item.code || item.city)) continue;
+    seenCities.add(item.code || item.city);
+    seenIds.add(item.id);
+    selected.push(item);
+    if (selected.length >= Math.min(20, limit)) break;
+  }
+  for (const item of sorted) {
+    if (selected.length >= limit) break;
+    if (seenIds.has(item.id)) continue;
+    seenIds.add(item.id);
+    selected.push(item);
+  }
+  return selected;
+}
+
+function extractResponsesText(data) {
+  if (typeof data?.output_text === 'string' && data.output_text.trim()) return data.output_text;
+  const outputs = Array.isArray(data?.output) ? data.output : [];
+  for (const entry of outputs) {
+    const parts = Array.isArray(entry?.content) ? entry.content : [];
+    for (const part of parts) {
+      if (typeof part?.text === 'string' && part.text.trim()) return part.text;
+    }
+  }
+  return '';
+}
+
 async function aiAdvice(payload) {
   const mode = localConfig.aiMode || 'api';
   const model = payload.model || effective('MODEL_NAME');
-  const candidates = Array.isArray(payload.results) ? payload.results : [];
-  if (!candidates.length) throw new Error('没有可供 AI 分析的航班组合');
+  const rawCandidates = Array.isArray(payload.results) ? payload.results : [];
+  if (!rawCandidates.length) throw new Error('没有可供 AI 分析的航班组合');
+  const candidates = selectAiCandidates(rawCandidates, 30);
   const focus = String(payload.focus || '').trim().slice(0, 60);
   const weatherByCode = payload.weather && typeof payload.weather === 'object' ? payload.weather : null;
   const fareGuidance = candidates.some(item => item.feesPending)
@@ -1584,11 +1722,30 @@ async function aiAdvice(payload) {
   if (!model) throw new Error('请选择一个 AI 模型');
   const response = await fetch(openAiCompatibleUrl('chat/completions'), {
     method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({ model, temperature: 0.2, messages: [{ role: 'user', content: prompt }] }),
+    body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }] }),
     redirect: 'error', signal: AbortSignal.timeout(90000)
   });
-  if (!response.ok) throw new Error(`AI 建议请求失败（HTTP ${response.status}）`);
-  const data = await response.json(); const content = data?.choices?.[0]?.message?.content || '';
+  let content = '';
+  if (response.ok) {
+    const data = await response.json();
+    content = data?.choices?.[0]?.message?.content || extractResponsesText(data);
+  } else {
+    const detail = await extractApiErrorDetail(response);
+    if ((response.status === 400 || response.status === 404) && /responses|not a chat model|chat\/completions/i.test(detail)) {
+      const respApi = await fetch(openAiCompatibleUrl('responses'), {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify({ model, input: prompt }),
+        redirect: 'error', signal: AbortSignal.timeout(90000)
+      });
+      if (!respApi.ok) {
+        const respDetail = await extractApiErrorDetail(respApi);
+        throw new Error(respDetail ? `AI 建议请求失败（HTTP ${respApi.status}：${respDetail}）` : `AI 建议请求失败（HTTP ${respApi.status}）`);
+      }
+      content = extractResponsesText(await respApi.json());
+    } else {
+      throw new Error(detail ? `AI 建议请求失败（HTTP ${response.status}：${detail}）` : `AI 建议请求失败（HTTP ${response.status}）`);
+    }
+  }
   const result = normalizeAiAdvice(parseAiJson(content), candidates);
   if (!result.advice.length) throw new Error('AI 未返回可用建议');
   return { ...result, model, channel: 'api' };

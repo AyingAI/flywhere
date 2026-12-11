@@ -7,12 +7,12 @@ const vm = require('node:vm');
 const { createRequire } = require('node:module');
 const { execFile } = require('node:child_process');
 
-function loadCli(platform, execute = execFile) {
+function loadCli(platform, execute = execFile, dirname) {
   const filename = path.join(__dirname, '..', 'server.js');
   const localRequire = createRequire(filename);
   const context = vm.createContext({
     require: name => name === 'child_process' ? { execFile: execute } : localRequire(name),
-    module: { exports: {} }, __dirname: path.dirname(filename), console,
+    module: { exports: {} }, __dirname: dirname || path.dirname(filename), console,
     process: { platform, env: { FLYWHERE_DESKTOP: '1', FLYWHERE_CONFIG_PATH: path.join(os.tmpdir(), 'flywhere-cli-test-unused.json') } }
   });
   vm.runInContext(fs.readFileSync(filename, 'utf8') + '\nmodule.exports = { execCapture, runAiCli };', context);
@@ -113,4 +113,15 @@ test('Pi CLI on non-Windows uses --no-tools and passes prompt only via stdin', a
   assert.equal(command, 'pi');
   assert.deepEqual(Array.from(spawnArgs), ['--print', '--no-session', '--no-tools', '--model', 'deepseek-v4.1-flash']);
   assert.equal(input, prompt);
+});
+
+test('execCapture never uses an .asar archive path as cwd', async () => {
+  let seenCwd = '';
+  const { execCapture } = loadCli('darwin', (_file, _args, options, callback) => {
+    seenCwd = options.cwd;
+    callback(null, '/usr/local/bin/codex', '');
+  }, '/Applications/FlyWhere.app/Contents/Resources/app.asar');
+  assert.equal(await execCapture('which', ['codex']), '/usr/local/bin/codex');
+  assert.ok(seenCwd && !seenCwd.includes('.asar'));
+  assert.equal(fs.statSync(seenCwd).isDirectory(), true);
 });

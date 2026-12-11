@@ -33,15 +33,32 @@ function openExternal(value) {
 function augmentCliPath() {
   if (process.platform !== 'darwin') return;
   const home = app.getPath('home');
+  let nvmBins = [];
+  try {
+    nvmBins = fs.readdirSync(path.join(home, '.nvm', 'versions', 'node'))
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+      .map(entry => path.join(home, '.nvm', 'versions', 'node', entry, 'bin'));
+  } catch {}
   const candidates = [
     '/opt/homebrew/bin',
     '/opt/homebrew/sbin',
     '/usr/local/bin',
     '/usr/local/sbin',
+    '/opt/local/bin',
     path.join(home, '.local', 'bin'),
     path.join(home, '.npm-global', 'bin'),
+    path.join(home, '.volta', 'bin'),
+    path.join(home, '.asdf', 'shims'),
+    path.join(home, '.local', 'share', 'mise', 'shims'),
+    path.join(home, '.nodenv', 'shims'),
+    path.join(home, 'Library', 'pnpm'),
+    path.join(home, '.local', 'share', 'pnpm'),
+    path.join(home, '.yarn', 'bin'),
     path.join(home, '.opencode', 'bin'),
     path.join(home, '.bun', 'bin'),
+    path.join(home, '.cargo', 'bin'),
+    path.join(home, '.pyenv', 'shims'),
+    ...nvmBins,
     '/Applications/ChatGPT.app/Contents/Resources'
   ];
   const currentPath = process.env.PATH || '/usr/bin:/bin';
