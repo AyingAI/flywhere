@@ -2,6 +2,17 @@ name: Build desktop release
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: GitHub Release tag to attach built installers (optional, e.g. v0.4.0)
+        required: false
+        default: ""
+        type: string
+      source_run_id:
+        description: Existing build run ID to publish without rebuilding (optional)
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -9,6 +20,7 @@ permissions:
 jobs:
   build:
     name: ${{ matrix.platform }}
+    if: ${{ inputs.source_run_id == '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -44,3 +56,36 @@ jobs:
           path: ${{ matrix.files }}
           if-no-files-found: error
           compression-level: 0
+
+  publish:
+    name: Publish release assets
+    needs: build
+    if: ${{ always() && inputs.release_tag != '' && (inputs.source_run_id != '' || needs.build.result == 'success') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+      CURRENT_RUN_ID: ${{ github.run_id }}
+    steps:
+      - name: Download installers, generate SHA256SUMS.txt, and upload to release
+        run: |
+          set -euo pipefail
+          case "$RELEASE_TAG" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "Invalid release_tag: $RELEASE_TAG" >&2; exit 1 ;;
+          esac
+          TARGET_RUN_ID="${SOURCE_RUN_ID:-$CURRENT_RUN_ID}"
+          case "$TARGET_RUN_ID" in
+            ''|*[!0-9]*) echo "Invalid run id: $TARGET_RUN_ID" >&2; exit 1 ;;
+          esac
+          mkdir -p release-assets
+          gh run download "$TARGET_RUN_ID" -R "$GITHUB_REPOSITORY" -n macos-universal -D release-assets
+          gh run download "$TARGET_RUN_ID" -R "$GITHUB_REPOSITORY" -n windows-x64 -D release-assets
+          cd release-assets
+          sha256sum *.dmg *.exe > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release upload "$RELEASE_TAG" *.dmg *.exe SHA256SUMS.txt -R "$GITHUB_REPOSITORY" --clobber
