@@ -45,14 +45,12 @@
 
 #### 首次打开与校验说明
 
-1. **macOS 首次启动提示说明**：
-   - macOS 安装包在打包时已自带 **Ad-hoc 代码签名**（本地自签名，用于保证应用和内置组件结构完整，在 Apple Silicon 上不会出现「应用已损坏」错误）。
-   - 因为本项目是免费开源软件、未购买付费 Apple 开发者证书与 Apple 公证，首次从网页下载后双击仍可能弹出「无法验证开发者」。可用以下任意一种方式打开：
-     - **图形界面（推荐）**：打开 **「系统设置 → 隐私与安全性」**，在底部安全提示中找到「飞哪里 FlyWhere」并点击 **「仍要打开」**。
-     - **终端命令**：将应用拖入「应用程序」文件夹后执行下面命令（该命令仅移除浏览器下载附带的隔离标记 `com.apple.quarantine`，不会修改应用代码）：
-       ```bash
-       xattr -cr "/Applications/飞哪里 FlyWhere.app"
-       ```
+1. **macOS 首次启动提示说明**：因本项目是免费开源软件、未购买付费 Apple 开发者证书与公证，首次从网页下载后双击可能弹出「无法验证开发者」。可用以下任意一种方式打开：
+   - **图形界面（推荐）**：打开 **「系统设置 → 隐私与安全性」**，在底部安全提示中找到「飞哪里 FlyWhere」并点击 **「仍要打开」**。
+   - **终端命令**：将应用拖入「应用程序」文件夹后执行下面命令（该命令仅移除浏览器下载附带的隔离标记 `com.apple.quarantine`，不会修改应用代码）：
+     ```bash
+     xattr -cr "/Applications/飞哪里 FlyWhere.app"
+     ```
 2. **文件完整性校验（可选）**：从 Release 页面下载对应安装包与 `SHA256SUMS.txt` 到同一目录后对比校验值：
    ```bash
    # macOS
@@ -204,10 +202,7 @@ npm run make:mac:universal
 npm run make:win
 ```
 
-产物输出在 `out/` 目录：
-
-- **默认签名行为**：未设置 Apple 开发者环境变量时，macOS 构建默认使用 Ad-hoc 签名（`identity: '-'`、关闭 `hardenedRuntime`、不连外部时间戳服务器），无需付费 Apple Developer ID 即可打包出结构签名完整的 `.dmg`。
-- **正式签名与公证（可选）**：若拥有 Apple Developer ID 证书，设置 `APPLE_TEAM_ID`、`APPLE_ID` 和 `APPLE_APP_PASSWORD` 环境变量后运行 `npm run make:mac:universal`，打包配置会自动切换为 Developer ID 签名与 Apple 公证（切勿把证书或密码提交到仓库）。
+产物输出在 `out/` 目录。如需正式签名与 Apple 公证，可设置 `APPLE_TEAM_ID`、`APPLE_ID` 和 `APPLE_APP_PASSWORD` 环境变量后运行 `npm run make:mac:universal`（切勿把证书或密码提交到仓库）。
 
 欢迎阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 参与贡献。
 
