@@ -20,7 +20,7 @@ const entries = listPackage(archive).map(name => name.split(path.sep).join('/').
 assert.deepEqual(entries.sort(), ['assets', 'desktop', 'package.json', ...files].sort());
 assert.equal(JSON.parse(extractFile(archive, 'package.json')).version, version);
 for (const file of files) {
-  assert.ok(extractFile(archive, file).equals(fs.readFileSync(file)), `Packaged file differs: ${file}`);
+  assert.ok(extractFile(archive, path.normalize(file)).equals(fs.readFileSync(file)), `Packaged file differs: ${file}`);
 }
 for (const [source, target] of [
   ['desktop/flyai-runner.js', 'flyai-runner.cjs'],

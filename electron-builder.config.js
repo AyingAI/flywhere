@@ -12,7 +12,7 @@ module.exports = {
   asar: true,
   directories: { output: 'out' },
   files: [
-    'desktop/**/*',
+    'desktop/main.js',
     'server.js',
     'index.html',
     'assets/app-icon.*',
