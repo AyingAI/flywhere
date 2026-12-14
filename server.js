@@ -1590,6 +1590,85 @@ async function search(query, onProgress) {
     if (onProgress) job.listeners.delete(onProgress);
   }
 }
+const ADVICE_LABELS = ['优先考虑', '最省钱', '少折腾'];
+const structuredOutputUnsupported = new Set();
+
+function weatherLabel(rawCode) {
+  if (rawCode === null || rawCode === undefined || rawCode === '') return '';
+  const code = Number(rawCode);
+  if (!Number.isFinite(code) || code < 0) return '';
+  if (code === 0) return '晴';
+  if (code === 1) return '晴间多云';
+  if (code === 2) return '多云';
+  if (code === 3) return '阴';
+  if (code === 45 || code === 48) return '有雾';
+  if (code >= 51 && code <= 57) return '毛毛雨';
+  if (code >= 61 && code <= 67) return '有雨';
+  if (code >= 71 && code <= 77) return '有雪';
+  if (code >= 80 && code <= 82) return '阵雨';
+  if (code >= 85 && code <= 86) return '阵雪';
+  if (code >= 95) return '雷雨';
+  return '天气变化';
+}
+
+function parseIsoDateUtc(iso) {
+  const text = String(iso || '').trim();
+  const match = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
+  return date;
+}
+
+function weekdayLabel(iso) {
+  const date = parseIsoDateUtc(iso);
+  if (!date) return undefined;
+  return ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][date.getUTCDay()];
+}
+
+function diffDaysUtc(startIso, endIso) {
+  const start = parseIsoDateUtc(startIso);
+  const end = parseIsoDateUtc(endIso);
+  if (!start || !end) return undefined;
+  const days = Math.round((end.getTime() - start.getTime()) / 86400000);
+  return days >= 0 ? days : undefined;
+}
+
+function weekdaysSpanned(startIso, endIso) {
+  const start = parseIsoDateUtc(startIso);
+  const end = parseIsoDateUtc(endIso);
+  if (!start || !end) return undefined;
+  const totalDays = Math.round((end.getTime() - start.getTime()) / 86400000);
+  if (totalDays < 0 || totalDays > 60) return undefined;
+  let count = 0;
+  for (let offset = 0; offset <= totalDays; offset++) {
+    const day = new Date(start.getTime() + offset * 86400000).getUTCDay();
+    if (day >= 1 && day <= 5) count++;
+  }
+  return count;
+}
+
+function clockMinutes(raw) {
+  const match = String(raw || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return null;
+  const hour = Number(match[1]), minute = Number(match[2]);
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  return hour * 60 + minute;
+}
+
+function isEarlyOrLateFlight(item) {
+  for (const dep of [item?.out, item?.back]) {
+    const mins = clockMinutes(dep);
+    if (mins !== null && mins < 7 * 60) return true;
+  }
+  for (const arr of [item?.outArr, item?.backArr]) {
+    const mins = clockMinutes(arr);
+    if (mins !== null && (mins >= 23 * 60 || mins < 5 * 60)) return true;
+  }
+  return undefined;
+}
+
 function parseAiJson(content) {
   const clean = String(content || '').replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
   const start = clean.indexOf('{'); const end = clean.lastIndexOf('}');
@@ -1645,32 +1724,64 @@ async function runAiCli(prompt, cli, model) {
 
 function normalizeAiAdvice(result, candidates) {
   const availableIds = new Set((candidates || []).map(item => item.id));
-  const defaults = ['优先考虑', '最省钱', '少折腾'];
-  const advice = (Array.isArray(result?.advice) ? result.advice : [])
-    .filter(item => item && availableIds.has(item.id))
-    .slice(0, 3)
-    .map((item, index) => ({
+  const seenLabels = new Set();
+  const advice = [];
+  const validItems = (Array.isArray(result?.advice) ? result.advice : [])
+    .filter(item => item && availableIds.has(item.id));
+  validItems.forEach((item, index) => {
+    if (advice.length >= 3) return;
+    const rawLabel = String(item.label || '').trim();
+    const label = (ADVICE_LABELS.includes(rawLabel) ? rawLabel : (ADVICE_LABELS[index] || '建议')).slice(0, 12);
+    if (seenLabels.has(label)) return;
+    seenLabels.add(label);
+    const tradeoff = String(item.tradeoff || '').trim().replace(/^取舍[：:]\s*/, '').slice(0, 60);
+    advice.push({
       id: item.id,
-      label: String(item.label || defaults[index] || '建议').slice(0, 12),
+      label,
       reason: String(item.reason || '').slice(0, 80),
-    }));
+      ...(tradeoff ? { tradeoff } : {}),
+      source: 'ai'
+    });
+  });
   return { summary: String(result?.summary || '').slice(0, 120), advice };
+}
+
+function rawWeekdaysSpanned(item) {
+  return weekdaysSpanned(item?.date, item?.backArrivalDate || item?.backDate || item?.outArrivalDate || item?.date);
 }
 
 function compactAiCandidate(item, weatherByCode) {
   const weather = weatherByCode?.[item.code];
+  let weatherSummary;
+  if (weather) {
+    const sky = weatherLabel(weather.code) || undefined;
+    const hasRain = weather.rain !== null && weather.rain !== undefined && weather.rain !== '';
+    const rainNum = hasRain ? Number(weather.rain) : NaN;
+    const rain = Number.isFinite(rainNum) ? Math.round(rainNum) : undefined;
+    weatherSummary = {
+      temp: `${weather.min}–${weather.max}°C`,
+      ...(sky ? { sky } : {}),
+      ...(rain !== undefined ? { rain } : {})
+    };
+  }
+  const nights = item.backDate ? diffDaysUtc(item.date, item.backDate) : undefined;
   return {
     id: item.id,
     city: item.city,
     date: item.date,
     backDate: item.backDate || undefined,
+    outWeekday: weekdayLabel(item.date),
+    backWeekday: item.backDate ? weekdayLabel(item.backDate) : undefined,
+    nights,
+    weekdaysSpanned: rawWeekdaysSpanned(item),
+    earlyOrLate: isEarlyOrLateFlight(item),
     totalPrice: item.totalPrice,
     perPerson: item.perPerson,
     fare: item.fare,
     fees: item.fees,
     feesPending: Boolean(item.feesPending),
     deal: item.deal?.label || undefined,
-    weather: weather ? `${weather.min}–${weather.max}°C` : undefined,
+    weather: weatherSummary,
     direct: Boolean(item.direct),
     outboundDirect: item.outboundDirect,
     inboundDirect: item.inboundDirect,
@@ -1688,26 +1799,153 @@ function compactAiCandidate(item, weatherByCode) {
   };
 }
 
-function selectAiCandidates(candidates, limit = 30) {
+function numericCandidatePrice(item) {
+  if (item?.totalPrice === null || item?.totalPrice === undefined || item?.totalPrice === '') return null;
+  const value = Number(item.totalPrice);
+  return Number.isFinite(value) ? value : null;
+}
+
+function numericCandidateJourney(item) {
+  const raw = item?.journeyDuration !== null && item?.journeyDuration !== undefined && item?.journeyDuration !== ''
+    ? item.journeyDuration
+    : item?.duration;
+  if (raw === null || raw === undefined || raw === '') return null;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : null;
+}
+
+function paretoFlags(list) {
+  const items = Array.isArray(list) ? list : [];
+  const prices = items.map(numericCandidatePrice);
+  const journeys = items.map(numericCandidateJourney);
+  const directs = items.map(item => Boolean(item?.direct));
+  return items.map((_, index) => {
+    const price = prices[index];
+    const journey = journeys[index];
+    if (price === null || journey === null) return false;
+    const direct = directs[index] ? 1 : 0;
+    for (let other = 0; other < items.length; other++) {
+      if (other === index) continue;
+      const otherPrice = prices[other];
+      const otherJourney = journeys[other];
+      if (otherPrice === null || otherJourney === null) continue;
+      const otherDirect = directs[other] ? 1 : 0;
+      const noWorse = otherPrice <= price && otherJourney <= journey && otherDirect >= direct;
+      const strictlyBetter = otherPrice < price || otherJourney < journey || otherDirect > direct;
+      if (noWorse && strictlyBetter) return false;
+    }
+    return true;
+  });
+}
+
+function enrichAiCandidates(candidates, weatherByCode) {
+  const list = Array.isArray(candidates) ? candidates : [];
+  const prices = list.map(numericCandidatePrice);
+  const journeys = list.map(numericCandidateJourney);
+  const finitePrices = prices.filter(value => value !== null);
+  const minPrice = finitePrices.length ? Math.min(...finitePrices) : null;
+  const pareto = paretoFlags(list);
+
+  const durationRanks = new Array(list.length).fill(undefined);
+  const journeyEntries = journeys
+    .map((value, index) => ({ value, index }))
+    .filter(entry => entry.value !== null)
+    .sort((a, b) => a.value - b.value);
+  let prevJourney = null;
+  let prevRank = 0;
+  journeyEntries.forEach((entry, position) => {
+    const rank = prevJourney !== null && entry.value === prevJourney ? prevRank : position + 1;
+    durationRanks[entry.index] = rank;
+    prevJourney = entry.value;
+    prevRank = rank;
+  });
+
+  return list.map((item, index) => {
+    const compacted = compactAiCandidate(item, weatherByCode);
+    const price = prices[index];
+    return {
+      ...compacted,
+      priceDeltaVsCheapest: price !== null && minPrice !== null ? Math.round(price - minPrice) : undefined,
+      durationRank: durationRanks[index],
+      paretoOptimal: pareto[index]
+    };
+  });
+}
+
+function selectAiCandidates(candidates, limit = 30, focus = '') {
   if (candidates.length <= limit) return candidates;
+  const focusText = String(focus || '').trim();
+  const quotas = {
+    pareto: 6,
+    cheapestPerCity: 15,
+    directPerCity: 6,
+    shortest: 5,
+    deal: 4,
+    fewestWeekdays: 0
+  };
+  if (/直飞|家人|老人|孩子|轻松|少折腾/.test(focusText)) {
+    quotas.directPerCity = 10;
+    quotas.cheapestPerCity = Math.min(quotas.cheapestPerCity, 11);
+  }
+  if (/周末|请假|短行程|短途/.test(focusText)) {
+    quotas.fewestWeekdays = 5;
+    quotas.cheapestPerCity = Math.min(quotas.cheapestPerCity, 10);
+  }
+
+  const safePrice = item => numericCandidatePrice(item) ?? Infinity;
+  const safeJourney = item => numericCandidateJourney(item) ?? Infinity;
+  const entries = candidates.map((item, index) => ({ item, index }));
+  const comparePrice = (a, b) => safePrice(a.item) - safePrice(b.item) || safeJourney(a.item) - safeJourney(b.item) || a.index - b.index;
+  const compareJourney = (a, b) => safeJourney(a.item) - safeJourney(b.item) || safePrice(a.item) - safePrice(b.item) || a.index - b.index;
+
   const selected = [];
-  const seenIds = new Set();
-  const seenCities = new Set();
-  const sorted = [...candidates].sort((a, b) => Number(a.totalPrice || 0) - Number(b.totalPrice || 0));
-  for (const item of sorted) {
-    if (seenCities.has(item.code || item.city)) continue;
-    seenCities.add(item.code || item.city);
-    seenIds.add(item.id);
-    selected.push(item);
-    if (selected.length >= Math.min(20, limit)) break;
+  const seenKeys = new Set();
+  const takeBucket = (bucket, quota) => {
+    let added = 0;
+    for (const entry of bucket) {
+      if (selected.length >= limit || added >= quota) break;
+      const key = entry.item.id ?? entry.index;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      selected.push(entry);
+      added++;
+    }
+  };
+
+  const pareto = paretoFlags(candidates);
+  takeBucket(entries.filter(entry => pareto[entry.index]).sort(comparePrice), quotas.pareto);
+
+  const cheapestByCity = new Map();
+  const directByCity = new Map();
+  for (const entry of entries) {
+    const cityKey = entry.item.code || entry.item.city || entry.index;
+    const prevCheapest = cheapestByCity.get(cityKey);
+    if (!prevCheapest || comparePrice(entry, prevCheapest) < 0) cheapestByCity.set(cityKey, entry);
+    if (entry.item.direct) {
+      const prevDirect = directByCity.get(cityKey);
+      if (!prevDirect || comparePrice(entry, prevDirect) < 0) directByCity.set(cityKey, entry);
+    }
   }
-  for (const item of sorted) {
-    if (selected.length >= limit) break;
-    if (seenIds.has(item.id)) continue;
-    seenIds.add(item.id);
-    selected.push(item);
+
+  takeBucket([...cheapestByCity.values()].sort(comparePrice), quotas.cheapestPerCity);
+  takeBucket([...directByCity.values()].sort(comparePrice), quotas.directPerCity);
+  takeBucket([...entries].sort(compareJourney), quotas.shortest);
+  takeBucket(
+    entries.filter(entry => ['steal', 'great'].includes(entry.item.deal?.level)).sort(comparePrice),
+    quotas.deal
+  );
+  if (quotas.fewestWeekdays > 0) {
+    takeBucket(
+      [...entries].sort((a, b) =>
+        (rawWeekdaysSpanned(a.item) ?? Infinity) - (rawWeekdaysSpanned(b.item) ?? Infinity) ||
+        comparePrice(a, b)
+      ),
+      quotas.fewestWeekdays
+    );
   }
-  return selected;
+  takeBucket([...entries].sort(comparePrice), limit);
+
+  return selected.sort((a, b) => a.index - b.index).map(entry => entry.item);
 }
 
 function extractResponsesText(data) {
@@ -1722,25 +1960,263 @@ function extractResponsesText(data) {
   return '';
 }
 
-async function aiAdvice(payload) {
-  const mode = localConfig.aiMode || 'api';
-  const model = payload.model || effective('MODEL_NAME');
-  const rawCandidates = Array.isArray(payload.results) ? payload.results : [];
-  if (!rawCandidates.length) throw new Error('没有可供 AI 分析的航班组合');
-  const candidates = selectAiCandidates(rawCandidates, 30);
-  const focus = String(payload.focus || '').trim().slice(0, 60);
-  const weatherByCode = payload.weather && typeof payload.weather === 'object' ? payload.weather : null;
-  const fareGuidance = candidates.some(item => item.feesPending)
-    ? ' feesPending 为 true 时，价格是税费待确认的报价。最低价建议写作“报价较低”，理由中注明税费待确认。'
-    : '';
-  const focusGuidance = focus ? ` 用户本次偏好侧重：${focus}。` : '';
-  const prompt = `你是机票决策助手。请分析以下真实航班候选，为用户给出可并列比较的建议。不要筛选、不要修改排序、不要创造或推测数据。请从候选中分别选择：优先考虑（平衡总价、总行程、直飞）、最省钱（总价最低）、少折腾（优先直飞和较短总行程；没有直飞时说明取舍）。仅返回 JSON：{"summary":"一句不超过50字的整体建议","advice":[{"label":"优先考虑","id":"候选id","reason":"不超过40字，具体说明价格、时长、直飞等取舍"},{"label":"最省钱","id":"候选id","reason":"不超过40字"},{"label":"少折腾","id":"候选id","reason":"不超过40字"}]}。每个 id 必须来自候选中的 id；候选不足三个时允许复用。不要把“已配对”当作理由。${fareGuidance}${focusGuidance}候选：${JSON.stringify(candidates.map(item => compactAiCandidate(item, weatherByCode)))}。`;
-  if (mode === 'cli') {
-    const cli = localConfig.aiCli || 'codex';
-    const result = normalizeAiAdvice(parseAiJson(await runAiCli(prompt, cli, model)), candidates);
-    if (!result.advice.length) throw new Error('AI 未返回可用建议');
-    return { ...result, model: model || cliDefinitions[cli].label, channel: cli };
+function adviceResponseFormat(ids) {
+  const idEnum = [...new Set((ids || []).map(String))];
+  return {
+    type: 'json_schema',
+    json_schema: {
+      name: 'flight_advice',
+      strict: true,
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['summary', 'advice'],
+        properties: {
+          summary: { type: 'string' },
+          advice: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['label', 'id', 'reason', 'tradeoff'],
+              properties: {
+                label: { type: 'string', enum: ADVICE_LABELS },
+                id: { type: 'string', enum: idEnum },
+                reason: { type: 'string' },
+                tradeoff: { type: 'string' }
+              }
+            }
+          }
+        }
+      }
+    }
+  };
+}
+
+function formatRuleHours(hours) {
+  if (!Number.isFinite(hours)) return '—';
+  return String(Number(hours.toFixed(1)));
+}
+
+function easySet(candidates) {
+  const list = Array.isArray(candidates) ? candidates : [];
+  const directs = list.filter(item => Boolean(item?.direct));
+  const pool = directs.length ? directs : list;
+  const safePrice = item => numericCandidatePrice(item) ?? Infinity;
+  const safeJourney = item => numericCandidateJourney(item) ?? Infinity;
+  return [...pool]
+    .sort((a, b) => safeJourney(a) - safeJourney(b) || safePrice(a) - safePrice(b))
+    .slice(0, 5)
+    .map(item => item.id);
+}
+
+function ruleContext(candidates) {
+  const list = Array.isArray(candidates) ? candidates : [];
+  const finitePrices = list.map(numericCandidatePrice).filter(value => value !== null);
+  const finiteJourneys = list.map(numericCandidateJourney).filter(value => value !== null);
+  return {
+    minPrice: finitePrices.length ? Math.min(...finitePrices) : 0,
+    minJourney: finiteJourneys.length ? Math.min(...finiteJourneys) : 0
+  };
+}
+
+function ruleText(label, item, ctx) {
+  const priceVal = numericCandidatePrice(item);
+  const price = priceVal !== null ? Math.round(priceVal) : 0;
+  const journeyVal = numericCandidateJourney(item);
+  const hasJourney = journeyVal !== null;
+  const hours = formatRuleHours(journeyVal ?? Infinity);
+  if (label === '最省钱') {
+    const reason = item?.feesPending
+      ? `报价较低 ¥${price}（税费待确认）`
+      : `全组总价最低 ¥${price}`;
+    const tradeoff = item?.direct
+      ? '直飞且最便宜，无明显取舍'
+      : (hasJourney ? `需中转，总行程约 ${hours} 小时` : '需中转');
+    return { reason: reason.slice(0, 40), tradeoff: tradeoff.slice(0, 30) };
   }
+  if (label === '少折腾') {
+    const reason = item?.direct
+      ? (hasJourney ? `直飞，总行程约 ${hours} 小时` : '直飞航班，减少中转折腾')
+      : (hasJourney ? `无直飞，总行程最短约 ${hours} 小时` : '候选行程中转较少');
+    const delta = priceVal !== null ? Math.max(0, Math.round(priceVal - ctx.minPrice)) : 0;
+    const tradeoff = delta > 0
+      ? `比最低价贵 ¥${delta}，换来${item?.direct ? '直飞' : '更短行程'}`
+      : '同时也是最低价';
+    return { reason: reason.slice(0, 40), tradeoff: tradeoff.slice(0, 30) };
+  }
+  const reason = `价格与时长较均衡：¥${price}${hasJourney ? ` · 约 ${hours} 小时` : ''}${item?.direct ? ' · 直飞' : ''}`;
+  const deltaPrice = priceVal !== null ? Math.max(0, Math.round(priceVal - ctx.minPrice)) : 0;
+  const deltaHours = hasJourney && Number.isFinite(ctx.minJourney)
+    ? Math.max(0, Number((journeyVal - ctx.minJourney).toFixed(1)))
+    : 0;
+  let tradeoff;
+  if (deltaPrice <= 0 && deltaHours <= 0) {
+    tradeoff = '价格与时长均为最优';
+  } else if (deltaPrice > 0 && deltaHours <= 0) {
+    tradeoff = `比最低价贵 ¥${deltaPrice}，换来最快行程`;
+  } else if (deltaPrice <= 0 && deltaHours > 0) {
+    tradeoff = `总价最低，比最快多约 ${formatRuleHours(deltaHours)} 小时`;
+  } else {
+    tradeoff = `比最低价贵 ¥${deltaPrice}，比最快多约 ${formatRuleHours(deltaHours)} 小时`;
+  }
+  return { reason: reason.slice(0, 40), tradeoff: tradeoff.slice(0, 30) };
+}
+
+function ruleBasedAdvice(candidates) {
+  const list = Array.isArray(candidates) ? candidates : [];
+  if (!list.length) return { summary: '', advice: [] };
+  const safePrice = item => numericCandidatePrice(item) ?? Infinity;
+  const safeJourney = item => numericCandidateJourney(item) ?? Infinity;
+
+  const cheapest = [...list].sort((a, b) =>
+    safePrice(a) - safePrice(b) ||
+    (a.feesPending ? 1 : 0) - (b.feesPending ? 1 : 0) ||
+    safeJourney(a) - safeJourney(b)
+  )[0];
+
+  const easiest = [...list].sort((a, b) =>
+    (b.direct ? 1 : 0) - (a.direct ? 1 : 0) ||
+    safeJourney(a) - safeJourney(b) ||
+    safePrice(a) - safePrice(b)
+  )[0];
+
+  const finitePrices = list.map(numericCandidatePrice).filter(value => value !== null);
+  const finiteJourneys = list.map(numericCandidateJourney).filter(value => value !== null);
+  const minPrice = finitePrices.length ? Math.min(...finitePrices) : 0;
+  const maxPrice = finitePrices.length ? Math.max(...finitePrices) : 0;
+  const minTime = finiteJourneys.length ? Math.min(...finiteJourneys) : 0;
+  const maxTime = finiteJourneys.length ? Math.max(...finiteJourneys) : 0;
+  const priceDenom = (maxPrice - minPrice) || 1;
+  const timeDenom = (maxTime - minTime) || 1;
+  const balanceScore = item => {
+    const p = numericCandidatePrice(item);
+    const t = numericCandidateJourney(item);
+    const priceNorm = p !== null ? (p - minPrice) / priceDenom : 1;
+    const timeNorm = t !== null ? (t - minTime) / timeDenom : 1;
+    return 0.5 * priceNorm + 0.3 * timeNorm + 0.2 * (item.direct ? 0 : 1);
+  };
+  const balanced = [...list].sort((a, b) =>
+    balanceScore(a) - balanceScore(b) ||
+    safePrice(a) - safePrice(b) ||
+    safeJourney(a) - safeJourney(b)
+  )[0];
+
+  const ctx = { minPrice, minJourney: minTime };
+  return {
+    summary: '以下为按价格、总行程与直飞规则选出的三种取舍。',
+    advice: [
+      { label: '优先考虑', id: balanced.id, ...ruleText('优先考虑', balanced, ctx), source: 'rule' },
+      { label: '最省钱', id: cheapest.id, ...ruleText('最省钱', cheapest, ctx), source: 'rule' },
+      { label: '少折腾', id: easiest.id, ...ruleText('少折腾', easiest, ctx), source: 'rule' }
+    ]
+  };
+}
+
+function validateAdviceNumbers(text, item, candidates) {
+  const sourceText = String(text || '');
+  if (!sourceText.trim()) return true;
+  const itemPrice = numericCandidatePrice(item);
+  const allowedPrices = [item?.totalPrice, item?.perPerson, item?.fare, item?.fees]
+    .map(v => (v === null || v === undefined || v === '' ? null : Number(v)))
+    .filter(v => v !== null && Number.isFinite(v));
+  for (const other of candidates || []) {
+    const otherPrice = numericCandidatePrice(other);
+    if (otherPrice === null) continue;
+    allowedPrices.push(otherPrice);
+    if (itemPrice !== null) allowedPrices.push(Math.abs(itemPrice - otherPrice));
+  }
+  for (const pattern of [/[¥￥]\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)/g, /(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*元/g]) {
+    let match;
+    while ((match = pattern.exec(sourceText)) !== null) {
+      const num = Number(match[1].replace(/,/g, ''));
+      if (!allowedPrices.some(a => Math.abs(num - a) <= Math.max(2, 0.01 * a))) return false;
+    }
+  }
+
+  const itemJourney = numericCandidateJourney(item);
+  const allowedHours = [item?.journeyDuration, item?.duration, item?.transferWait]
+    .map(v => (v === null || v === undefined || v === '' ? null : Number(v)))
+    .filter(v => v !== null && Number.isFinite(v));
+  for (const other of candidates || []) {
+    const otherJourney = numericCandidateJourney(other);
+    if (otherJourney === null || itemJourney === null) continue;
+    allowedHours.push(Math.abs(itemJourney - otherJourney));
+  }
+  const hourPattern = /(\d+(?:\.\d+)?)\s*(?:个)?小时/g;
+  let hourMatch;
+  while ((hourMatch = hourPattern.exec(sourceText)) !== null) {
+    const num = Number(hourMatch[1]);
+    if (!allowedHours.some(a => Math.abs(num - a) <= 0.5)) return false;
+  }
+  return true;
+}
+
+function anchorAdvice(aiItems, candidates, enriched, { focus = '' } = {}) {
+  const list = Array.isArray(candidates) ? candidates : [];
+  const candidatesById = new Map(list.map(item => [item.id, item]));
+  const enrichedById = new Map((Array.isArray(enriched) ? enriched : []).map(item => [item.id, item]));
+  const ruleByLabel = new Map(ruleBasedAdvice(list).advice.map(item => [item.label, item]));
+  const easyIds = new Set(easySet(list));
+  const ctx = ruleContext(list);
+  const focusText = String(focus || '').trim();
+  const corrections = [];
+
+  const advice = (Array.isArray(aiItems) ? aiItems : []).map(entry => {
+    if (!entry || entry.source === 'rule') return entry;
+    const picked = candidatesById.get(entry.id);
+    const ruleItem = ruleByLabel.get(entry.label);
+    if (!picked) {
+      if (!ruleItem) return entry;
+      corrections.push({ label: entry.label, kind: 'pick' });
+      return { ...ruleItem };
+    }
+
+    let overridePick = false;
+    if (entry.label === '最省钱' && ruleItem) {
+      const pickedPrice = numericCandidatePrice(picked);
+      const rulePrice = numericCandidatePrice(candidatesById.get(ruleItem.id));
+      if (rulePrice !== null && (pickedPrice === null || pickedPrice > rulePrice + 0.5)) overridePick = true;
+    } else if (entry.label === '少折腾' && ruleItem) {
+      if (!easyIds.has(entry.id)) overridePick = true;
+    } else if (entry.label === '优先考虑' && !focusText && ruleItem) {
+      if (!enrichedById.get(entry.id)?.paretoOptimal && enrichedById.get(ruleItem.id)?.paretoOptimal) overridePick = true;
+    }
+    if (overridePick && ruleItem) {
+      corrections.push({ label: entry.label, kind: 'pick' });
+      return { ...ruleItem };
+    }
+
+    const fallbackText = ruleText(entry.label, picked, ctx);
+    let reason = entry.reason;
+    let tradeoff = entry.tradeoff;
+    let reasonCorrected = false;
+    if (!validateAdviceNumbers(reason, picked, list)) {
+      reason = fallbackText.reason;
+      reasonCorrected = true;
+    }
+    if (tradeoff && !validateAdviceNumbers(tradeoff, picked, list)) {
+      tradeoff = fallbackText.tradeoff;
+      reasonCorrected = true;
+    }
+    if (reasonCorrected) corrections.push({ label: entry.label, kind: 'reason' });
+    return {
+      ...entry,
+      reason,
+      ...(tradeoff ? { tradeoff } : {})
+    };
+  });
+
+  return { advice, corrections };
+}
+
+function fillMissingAdvice(aiItems, ruleItems) {
+  const aiByLabel = new Map((Array.isArray(aiItems) ? aiItems : []).map(item => [item.label, item]));
+  const ruleByLabel = new Map((Array.isArray(ruleItems) ? ruleItems : []).map(item => [item.label, item]));
+  return ADVICE_LABELS.map(label => aiByLabel.get(label) || ruleByLabel.get(label)).filter(Boolean);
+}
+
+async function requestApiAdvice(messages, model, responseFormat) {
   const apiKey = effective('AI_API_KEY');
   if (!apiKey) throw new Error('未配置 OpenAI 兼容接口地址或 API Key');
   if (!model) throw new Error('请选择一个 AI 模型');
@@ -1753,47 +2229,117 @@ async function aiAdvice(payload) {
     redirect: 'error',
     signal: AbortSignal.timeout(90000)
   });
-  let response = await postAi(chatUrl, { model, messages: [{ role: 'user', content: prompt }] });
-  let content = '';
+  const formatKey = `${chatUrl}|${model}`;
+  let useResponseFormat = Boolean(responseFormat) && !structuredOutputUnsupported.has(formatKey);
+  const buildChatBody = () => {
+    const body = { model, messages };
+    if (useResponseFormat) body.response_format = responseFormat;
+    return body;
+  };
+  let response = await postAi(chatUrl, buildChatBody());
   if (response.ok) {
     const data = await response.json();
-    content = data?.choices?.[0]?.message?.content || extractResponsesText(data);
-  } else {
-    let detail = await extractApiErrorDetail(response);
-    if (response.status === 400 && !includeOpenCodeSession && /x-opencode-session/i.test(detail)) {
-      includeOpenCodeSession = true;
-      response = await postAi(chatUrl, { model, messages: [{ role: 'user', content: prompt }] });
-      if (response.ok) {
-        const data = await response.json();
-        content = data?.choices?.[0]?.message?.content || extractResponsesText(data);
-      } else {
-        detail = await extractApiErrorDetail(response);
+    return data?.choices?.[0]?.message?.content || extractResponsesText(data);
+  }
+  let detail = await extractApiErrorDetail(response);
+  if (response.status === 400 && !includeOpenCodeSession && /x-opencode-session/i.test(detail)) {
+    includeOpenCodeSession = true;
+    response = await postAi(chatUrl, buildChatBody());
+    if (response.ok) {
+      const data = await response.json();
+      return data?.choices?.[0]?.message?.content || extractResponsesText(data);
+    }
+    detail = await extractApiErrorDetail(response);
+  }
+  if ((response.status === 400 || response.status === 422) && useResponseFormat && /response_format|json_schema|structured output|schema/i.test(detail)) {
+    structuredOutputUnsupported.add(formatKey);
+    useResponseFormat = false;
+    response = await postAi(chatUrl, buildChatBody());
+    if (response.ok) {
+      const data = await response.json();
+      return data?.choices?.[0]?.message?.content || extractResponsesText(data);
+    }
+    detail = await extractApiErrorDetail(response);
+  }
+  if ((response.status === 400 || response.status === 404) && /responses|not a chat model|chat\/completions/i.test(detail)) {
+    const responsesUrl = openAiCompatibleUrl('responses');
+    const combinedInput = messages.map(entry => entry.content).join('\n\n');
+    let respApi = await postAi(responsesUrl, { model, input: combinedInput });
+    if (!respApi.ok) {
+      let respDetail = await extractApiErrorDetail(respApi);
+      if (respApi.status === 400 && !includeOpenCodeSession && /x-opencode-session/i.test(respDetail)) {
+        includeOpenCodeSession = true;
+        respApi = await postAi(responsesUrl, { model, input: combinedInput });
+        if (!respApi.ok) respDetail = await extractApiErrorDetail(respApi);
+      }
+      if (!respApi.ok) {
+        throw new Error(respDetail ? `AI 建议请求失败（HTTP ${respApi.status}：${respDetail}）` : `AI 建议请求失败（HTTP ${respApi.status}）`);
       }
     }
-    if (!response.ok) {
-      if ((response.status === 400 || response.status === 404) && /responses|not a chat model|chat\/completions/i.test(detail)) {
-        const responsesUrl = openAiCompatibleUrl('responses');
-        let respApi = await postAi(responsesUrl, { model, input: prompt });
-        if (!respApi.ok) {
-          let respDetail = await extractApiErrorDetail(respApi);
-          if (respApi.status === 400 && !includeOpenCodeSession && /x-opencode-session/i.test(respDetail)) {
-            includeOpenCodeSession = true;
-            respApi = await postAi(responsesUrl, { model, input: prompt });
-            if (!respApi.ok) respDetail = await extractApiErrorDetail(respApi);
-          }
-          if (!respApi.ok) {
-            throw new Error(respDetail ? `AI 建议请求失败（HTTP ${respApi.status}：${respDetail}）` : `AI 建议请求失败（HTTP ${respApi.status}）`);
-          }
-        }
-        content = extractResponsesText(await respApi.json());
-      } else {
-        throw new Error(detail ? `AI 建议请求失败（HTTP ${response.status}：${detail}）` : `AI 建议请求失败（HTTP ${response.status}）`);
-      }
+    return extractResponsesText(await respApi.json());
+  }
+  throw new Error(detail ? `AI 建议请求失败（HTTP ${response.status}：${detail}）` : `AI 建议请求失败（HTTP ${response.status}）`);
+}
+
+async function aiAdvice(payload) {
+  const mode = localConfig.aiMode || 'api';
+  const model = payload.model || effective('MODEL_NAME');
+  const rawCandidates = Array.isArray(payload.results) ? payload.results : [];
+  if (!rawCandidates.length) throw new Error('没有可供 AI 分析的航班组合');
+  const focus = String(payload.focus || '').trim().slice(0, 60);
+  const candidates = selectAiCandidates(rawCandidates, 30, focus);
+  const weatherByCode = payload.weather && typeof payload.weather === 'object' ? payload.weather : null;
+  const enriched = enrichAiCandidates(candidates, weatherByCode);
+  const easyIds = easySet(candidates);
+  const fareGuidance = candidates.some(item => item.feesPending)
+    ? ' feesPending 为 true 时，价格是税费待确认的报价。最低价建议写作“报价较低”，理由中注明税费待确认。'
+    : '';
+  const focusGuidance = focus ? `用户本次偏好侧重：${focus}。` : '';
+  const fieldLegend = '字段说明：totalPrice 为全部乘客总价；priceDeltaVsCheapest 为比本组最低总价贵多少元；journeyDuration 为含中转的总行程小时数，durationRank 为其排名（1 最短）；paretoOptimal 为 true 表示在总价、总行程、直飞三方面未被其他候选同时超越，“优先考虑”应尽量从中选择；outWeekday/backWeekday 为出发/返程星期；nights 为在外晚数；weekdaysSpanned 为行程覆盖的周一至周五天数（未计法定节假日和调休）；earlyOrLate 为 true 表示含 7 点前起飞或 23 点后到达的航班；weather.temp 为出行期间最低–最高气温，weather.sky 为首日天气，weather.rain 为最大降水概率（%）。理由请优先引用这些字段中的具体差值。';
+  const systemPrompt = `你是机票决策助手。请分析真实航班候选，为用户给出可并列比较的建议。不要筛选、不要修改排序、不要创造或推测航班数据；航班数据（价格、时长、时刻、直飞、天气）只能引用候选中的值；城市特色（美食、气候体验、景点）可基于常识判断，但理由中须写明“常识”；不要把“已配对”当作理由。请从候选中分别选择：优先考虑（平衡总价、总行程、直飞；无用户偏好时应从 paretoOptimal 为 true 的候选中选）、最省钱（总价最低）、少折腾（优先直飞和较短总行程；须从用户消息给出的“少折腾候选 id”中选；没有直飞时说明取舍）。仅返回 JSON：{"summary":"一句不超过50字的整体建议","advice":[{"label":"优先考虑","id":"候选id","reason":"不超过40字，说明选择理由，优先引用具体差值","tradeoff":"不超过30字，说明放弃了什么、换来了什么"},{"label":"最省钱","id":"候选id","reason":"不超过40字","tradeoff":"不超过30字"},{"label":"少折腾","id":"候选id","reason":"不超过40字","tradeoff":"不超过30字"}]}。id 必须原样复制候选中的 id；候选不足三个时允许复用。${fieldLegend}示例（id 为虚构，仅示意写法）：{"label":"少折腾","id":"示例id","reason":"直飞往返，总行程 5 小时，比最省钱方案少 3 小时","tradeoff":"比最低价贵 ¥300，换来免中转"}。`;
+  const userPrompt = `${focusGuidance}${fareGuidance}少折腾候选 id：${JSON.stringify(easyIds)}。候选：${JSON.stringify(enriched)}。`;
+  const cli = localConfig.aiCli || 'codex';
+  const responseFormat = adviceResponseFormat(candidates.map(item => item.id));
+  const generate = userText => {
+    const messages = [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userText }
+    ];
+    return mode === 'cli'
+      ? runAiCli(`${systemPrompt}\n\n${userText}`, cli, model)
+      : requestApiAdvice(messages, model, responseFormat);
+  };
+  const attempt = content => {
+    try {
+      const parsed = normalizeAiAdvice(parseAiJson(content), candidates);
+      return parsed.advice.length ? { result: parsed } : { failure: '返回的 id 均不在候选中' };
+    } catch (error) {
+      return { failure: error.message || '无法解析 JSON' };
+    }
+  };
+  let outcome = attempt(await generate(userPrompt));
+  if (outcome.failure) {
+    try {
+      outcome = attempt(await generate(`${userPrompt}\n上一次输出无效（${outcome.failure}）。请只返回符合要求的 JSON，id 必须从候选 id 中原样复制。`));
+    } catch {
+      // Treat retry failures as invalid output so rule fallback can still answer cleanly.
     }
   }
-  const result = normalizeAiAdvice(parseAiJson(content), candidates);
-  if (!result.advice.length) throw new Error('AI 未返回可用建议');
-  return { ...result, model, channel: 'api' };
+  const resolvedModel = mode === 'cli' ? (model || cliDefinitions[cli].label) : model;
+  const resolvedChannel = mode === 'cli' ? cli : 'api';
+  const fallbackAdvice = ruleBasedAdvice(candidates);
+  if (!outcome.result) {
+    return { ...fallbackAdvice, corrections: [], fallback: true, model: resolvedModel, channel: resolvedChannel };
+  }
+  const filled = fillMissingAdvice(outcome.result.advice, fallbackAdvice.advice);
+  const anchored = anchorAdvice(filled, candidates, enriched, { focus });
+  return {
+    ...outcome.result,
+    advice: anchored.advice,
+    corrections: anchored.corrections,
+    model: resolvedModel,
+    channel: resolvedChannel
+  };
 }
 function segmentDetails(flight) {
   return flight?.segments.map(segment => ({
@@ -2136,4 +2682,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { startServer, estimatedSegmentFeeForDistance, parseMaskedHotelPrice, annotateDeals, upcomingWeekends, isOpenCodeUrl };
+module.exports = { startServer, estimatedSegmentFeeForDistance, parseMaskedHotelPrice, annotateDeals, upcomingWeekends, isOpenCodeUrl, enrichAiCandidates, ruleBasedAdvice, normalizeAiAdvice, selectAiCandidates, anchorAdvice };

@@ -362,11 +362,13 @@
     .ai-advice-item { min-width:0; padding:12px 13px; border:1px solid #c4d5ca; border-radius:10px; background:var(--surface); text-align:left; cursor:pointer; transition:border-color .14s,transform .14s var(--ease-out); }
     .ai-advice-item:hover { border-color:var(--green); transform:translateY(-1px); }
     .ai-advice-label { display:block; margin-bottom:6px; color:var(--green); font-size:12px; font-weight:700; letter-spacing:.04em; }
+    .ai-advice-source { margin-left:6px; padding:1px 6px; border:1px solid #c4d5ca; border-radius:99px; color:var(--muted); font-size:11px; font-weight:600; letter-spacing:0; }
     .ai-advice-route { display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
     .ai-advice-route strong { font-size:14px; }
     .ai-advice-route b { color:var(--accent); font:700 14px var(--mono); font-variant-numeric:tabular-nums; }
     .ai-advice-trip { display:block; margin-top:4px; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
     .ai-advice-reason { margin:7px 0 0; color:#2b3e33; font-size:12px; line-height:1.55; }
+    .ai-advice-tradeoff { margin:4px 0 0; color:var(--muted); font-size:12px; line-height:1.5; }
 
     /* Cartographic Map Layout */
     .map-layout { display:grid; grid-template-columns:minmax(0,1fr) 356px; height:var(--map-height); }
@@ -1877,10 +1879,10 @@
         : '';
       const gridContent=resolved.length
         ? `<div class="ai-advice-grid ${aiAdviceLoading?'is-stale':''}" aria-busy="${aiAdviceLoading?'true':'false'}">${resolved.map(({advice,item,index})=>`<button type="button" class="ai-advice-item" ${aiAdviceLoading?'disabled':''} data-advice-code="${esc(item.code)}" data-advice-date="${esc(item.date)}|${esc(item.backDate||'')}">
-          <span class="ai-advice-label">${esc(advice.label||['优先考虑','最省钱','少折腾'][index]||'建议')}</span>
+          <span class="ai-advice-label">${esc(advice.label||['优先考虑','最省钱','少折腾'][index]||'建议')}${advice.source==='rule'?'<span class="ai-advice-source">规则推荐</span>':''}</span>
           <div class="ai-advice-route"><strong>${esc(item.city)} · ${shortDate(item.date)}</strong><b>¥${Number(item.totalPrice||0).toLocaleString()}</b></div>
           <span class="ai-advice-trip">${esc(timingText(item))}</span>
-          <p class="ai-advice-reason">${esc(advice.reason||'在当前条件下值得优先比较。')}</p>
+          <p class="ai-advice-reason">${esc(advice.reason||'在当前条件下值得优先比较。')}</p>${advice.tradeoff?`<p class="ai-advice-tradeoff">取舍：${esc(advice.tradeoff)}</p>`:''}
         </button>`).join('')}</div>`
         : (aiAdviceLoading?'<div class="ai-advice-grid" aria-busy="true"><div class="ai-advice-skeleton"></div><div class="ai-advice-skeleton"></div><div class="ai-advice-skeleton"></div></div>':'');
       panel.innerHTML=`<div class="ai-advice-head"><div><div class="ai-advice-head-title"><strong>AI 建议</strong>${focusBadge}</div><p>${esc(summaryText)}</p></div><div class="ai-advice-actions"><span class="ai-advice-meta">不改变价格排序</span>${refreshButton}<button class="ai-advice-toggle" type="button" data-ai-advice-toggle aria-expanded="true">收起</button></div></div>
@@ -2861,7 +2863,7 @@
         const data=await response.json();
         if(seq!==aiRequestSeq||!stillCurrent()) return;
         if(!response.ok) throw new Error(data.error||'AI 建议失败');
-        const nextAdvice={summary:data.summary||'',advice:data.advice||[],channel:data.channel||'',createdAt:new Date().toISOString()};
+        const nextAdvice={summary:data.summary||'',advice:data.advice||[],channel:data.channel||'',fallback:Boolean(data.fallback),createdAt:new Date().toISOString()};
         if(!nextAdvice.advice.length) throw new Error('AI 未返回可用建议');
         aiAdvice=nextAdvice;
         aiFocus=normalizedFocus;
@@ -2869,7 +2871,7 @@
         aiAdviceExpanded=true;
         aiAdviceError='';
         saveCurrentSearch();
-        $('aiNote').textContent=`AI 已基于 ${candidates.length} 组组合给出建议，点击建议卡可查看详情。`;
+        $('aiNote').textContent=nextAdvice.fallback?'AI 未返回有效结果，已按规则给出三种取舍。':`AI 已基于 ${candidates.length} 组组合给出建议，点击建议卡可查看详情。`;
       } catch(error){
         if(error?.name==='AbortError'||seq!==aiRequestSeq||!stillCurrent()) return;
         aiAdviceError=error.message||'AI 建议请求失败';

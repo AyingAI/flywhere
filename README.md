@@ -36,12 +36,12 @@
 
 ### 方式一：下载桌面应用（推荐，无需安装 Node.js）
 
-桌面版内置 Node.js 运行环境与航班查询组件 `@fly-ai/flyai-cli`，安装即可打开使用。安装包与校验文件见 [v0.4.4 Release](https://github.com/AyingAI/flywhere/releases/tag/v0.4.4)（全部历史版本见 [GitHub Releases](https://github.com/AyingAI/flywhere/releases)）：
+桌面版内置 Node.js 运行环境与航班查询组件 `@fly-ai/flyai-cli`，安装即可打开使用。安装包与校验文件见 [v0.4.5 Release](https://github.com/AyingAI/flywhere/releases/tag/v0.4.5)（全部历史版本见 [GitHub Releases](https://github.com/AyingAI/flywhere/releases)）：
 
 | 平台 | 安装包 | 适用系统 |
 | --- | --- | --- |
-| macOS | [FlyWhere-0.4.4-universal.dmg](https://github.com/AyingAI/flywhere/releases/download/v0.4.4/FlyWhere-0.4.4-universal.dmg) | macOS 12+（兼容 Intel 与 Apple Silicon） |
-| Windows | [FlyWhere-0.4.4-x64.exe](https://github.com/AyingAI/flywhere/releases/download/v0.4.4/FlyWhere-0.4.4-x64.exe) | Windows 10 / 11（64 位） |
+| macOS | [FlyWhere-0.4.5-universal.dmg](https://github.com/AyingAI/flywhere/releases/download/v0.4.5/FlyWhere-0.4.5-universal.dmg) | macOS 12+（兼容 Intel 与 Apple Silicon） |
+| Windows | [FlyWhere-0.4.5-x64.exe](https://github.com/AyingAI/flywhere/releases/download/v0.4.5/FlyWhere-0.4.5-x64.exe) | Windows 10 / 11（64 位） |
 
 #### 首次打开与校验说明
 
@@ -54,11 +54,11 @@
 2. **文件完整性校验（可选）**：从 Release 页面下载对应安装包与 `SHA256SUMS.txt` 到同一目录后对比校验值：
    ```bash
    # macOS
-   shasum -a 256 FlyWhere-0.4.4-universal.dmg
+   shasum -a 256 FlyWhere-0.4.5-universal.dmg
    ```
    ```powershell
    :: Windows（命令提示符）
-   certutil -hashfile FlyWhere-0.4.4-x64.exe SHA256
+   certutil -hashfile FlyWhere-0.4.5-x64.exe SHA256
    ```
 3. **本机数据位置**：桌面版设置保存在系统用户数据目录的 `data/settings.json`（macOS：`~/Library/Application Support/飞哪里 FlyWhere/`；Windows：`%APPDATA%\飞哪里 FlyWhere\`），API Key 使用 Electron `safeStorage` 加密存储。
 
@@ -124,6 +124,11 @@ npm start
   - 面板内提供 **均衡推荐 / 想看晴天 / 少请假 / 带家人轻松点** 快捷侧重按钮，以及独立自定义输入框（支持按 `Enter` 或点击 **「应用偏好」** 触发）。
   - 分析进行中会直接在面板内显示进度条和 **「取消分析」** 按钮，同时锁定偏好按钮和输入框，防止在请求尚未返回时重复误点。
   - 点击 **「收起」** 会把面板折叠为一条单行摘要条（保留当前侧重标签与 **「展开建议」** 按钮），按正常文档流排布，不遮挡标题或地图。
+- **更稳定的输出质量**：
+  - 候选抽样采用多目标配额（兼顾帕累托最优、各城最低价、直飞、最短行程、好价，并随“直飞/少请假”等偏好动态调整配额），避免稍贵但体验更佳的方案被截断。
+  - 传给模型的候选项包含完整天气（气温、首日天况与最大降水概率）以及预计算好的星期、晚数、工作日跨度、最低价差额、时长排名、帕累托最优和早晚红眼标记。
+  - 支持接口时启用 `json_schema` 结构化输出，遇到格式异常或无效航班 `id` 会自动附带错误提示重试一次；若仍不可用，则由确定性规则补齐或生成三条建议并标注 **「规则推荐」**。
+  - 返回前由规则锚定「最省钱 / 少折腾 / 优先考虑」的硬约束并校验理由中的价格与时长数字（偏差过大时自动回退为准确描述，被纠正的选品标为 **「规则推荐」**），每张建议卡还会展示 **「取舍」** 一行。
 
 ---
 

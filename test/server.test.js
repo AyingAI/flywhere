@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
-const { startServer, estimatedSegmentFeeForDistance, parseMaskedHotelPrice, annotateDeals, upcomingWeekends, isOpenCodeUrl } = require('../server');
+const { startServer, estimatedSegmentFeeForDistance, parseMaskedHotelPrice, annotateDeals, upcomingWeekends, isOpenCodeUrl, enrichAiCandidates, ruleBasedAdvice, normalizeAiAdvice, selectAiCandidates, anchorAdvice } = require('../server');
 
 test('saved credentials are restricted to the configured AI endpoint', async () => {
   const { mkdtemp, rm } = require('node:fs/promises');
@@ -782,12 +782,16 @@ test('ai-advice forwards focus and weather context to the AI provider', async ()
   const { once } = require('node:events');
   const directory = await mkdtemp(join(tmpdir(), 'flywhere-ai-focus-'));
   let capturedPrompt = '';
+  let capturedMessages = [];
+  let capturedBody = null;
   const provider = http.createServer((request, response) => {
     let body = '';
     request.on('data', chunk => { body += chunk; });
     request.on('end', () => {
       const parsed = JSON.parse(body);
-      capturedPrompt = parsed.messages?.[0]?.content || '';
+      capturedBody = parsed;
+      capturedMessages = parsed.messages || [];
+      capturedPrompt = capturedMessages.map(entry => entry.content || '').join('\n');
       response.setHeader('Content-Type', 'application/json');
       response.end(JSON.stringify({
         choices: [{
@@ -827,8 +831,15 @@ test('ai-advice forwards focus and weather context to the AI provider', async ()
     });
     const data = await res.json();
     assert.equal(res.status, 200);
+    assert.equal(capturedMessages[0]?.role, 'system');
+    assert.equal(capturedMessages[1]?.role, 'user');
+    assert.match(capturedMessages[0]?.content || '', /常识/);
+    assert.equal(capturedBody.response_format?.type, 'json_schema');
+    assert.deepEqual(capturedBody.response_format?.json_schema?.schema?.properties?.advice?.items?.properties?.id?.enum, ['c1']);
+    assert.ok(capturedBody.response_format?.json_schema?.schema?.properties?.advice?.items?.required?.includes('tradeoff'));
     assert.match(capturedPrompt, /想看晴天温暖目的地/);
     assert.match(capturedPrompt, /18–24°C/);
+    assert.match(capturedPrompt, /"sky":"晴"/);
     assert.match(capturedPrompt, /近期低谷/);
     assert.equal(data.advice[0].id, 'c1');
   } finally {
@@ -1019,4 +1030,463 @@ test('ai-advice sends FlyWhere User-Agent and x-opencode-session for OpenCode Go
     await new Promise(resolve => provider.close(resolve));
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test('enrichAiCandidates precomputes weather, weekday, and Pareto fields', () => {
+  const candidates = [
+    { id: 'A', city: '厦门', code: 'XMN', date: '2026-12-18', backDate: '2026-12-20', out: '06:30', totalPrice: 600, direct: false, journeyDuration: 8, duration: 3 },
+    { id: 'B', city: '厦门', code: 'XMN', date: '2026-12-18', backDate: '2026-12-20', out: '10:00', totalPrice: 900, direct: true, journeyDuration: 2.5, duration: 2.5 },
+    { id: 'C', city: '成都', code: 'CTU', date: '2026-12-18', backDate: '2026-12-20', out: '12:00', totalPrice: 1000, direct: false, journeyDuration: 9, duration: 4 }
+  ];
+  const enriched = enrichAiCandidates(candidates, { XMN: { min: 18, max: 24, code: 0, rain: 10 } });
+  assert.equal(enriched[0].outWeekday, '周五');
+  assert.equal(enriched[0].backWeekday, '周日');
+  assert.equal(enriched[0].nights, 2);
+  assert.equal(enriched[0].weekdaysSpanned, 1);
+  assert.equal(enriched[0].earlyOrLate, true);
+  assert.deepEqual(enriched[0].weather, { temp: '18–24°C', sky: '晴', rain: 10 });
+  assert.equal(enriched[0].paretoOptimal, true);
+
+  assert.equal(enriched[1].priceDeltaVsCheapest, 300);
+  assert.equal(enriched[1].durationRank, 1);
+  assert.equal(enriched[1].paretoOptimal, true);
+  assert.equal(enriched[1].earlyOrLate, undefined);
+
+  assert.equal(enriched[2].paretoOptimal, false);
+});
+
+test('ruleBasedAdvice picks cheapest/easiest/balanced and notes feesPending', () => {
+  const candidates = [
+    { id: 'A', city: '厦门', code: 'XMN', date: '2026-12-18', backDate: '2026-12-20', totalPrice: 600, direct: false, journeyDuration: 8, duration: 3 },
+    { id: 'B', city: '厦门', code: 'XMN', date: '2026-12-18', backDate: '2026-12-20', totalPrice: 900, direct: true, journeyDuration: 2.5, duration: 2.5 },
+    { id: 'C', city: '成都', code: 'CTU', date: '2026-12-18', backDate: '2026-12-20', totalPrice: 1000, direct: false, journeyDuration: 9, duration: 4 }
+  ];
+  const result = ruleBasedAdvice(candidates);
+  assert.deepEqual(result.advice.map(item => item.label), ['优先考虑', '最省钱', '少折腾']);
+  assert.equal(result.advice.every(item => item.source === 'rule'), true);
+  assert.equal(result.advice[1].id, 'A');
+  assert.equal(result.advice[2].id, 'B');
+  assert.equal(result.advice.every(item => !item.tradeoff.includes('贵 ¥0') && !item.tradeoff.includes('多约 0 小时')), true);
+  assert.match(result.advice[0].tradeoff, /换来最快行程|换来直飞/);
+  assert.match(result.advice[2].tradeoff, /换来直飞/);
+
+  const pendingResult = ruleBasedAdvice([{ ...candidates[0], feesPending: true }, candidates[1], candidates[2]]);
+  assert.equal(pendingResult.advice[1].id, 'A');
+  assert.match(pendingResult.advice[1].reason, /税费待确认/);
+});
+
+test('normalizeAiAdvice drops unknown ids, maps non-standard labels, and dedupes', () => {
+  const candidates = [{ id: 'c1' }, { id: 'c2' }, { id: 'c3' }];
+  const normalized = normalizeAiAdvice({
+    summary: '综合建议',
+    advice: [
+      { id: 'unknown', label: '优先考虑', reason: 'should drop' },
+      { id: 'c1', label: '未知标签', reason: '第一条' },
+      { id: 'c2', label: '最省钱', reason: '第二条' },
+      { id: 'c3', label: '最省钱', reason: '重复标签应忽略' }
+    ]
+  }, candidates);
+  assert.equal(normalized.advice.length, 2);
+  assert.deepEqual(normalized.advice, [
+    { id: 'c1', label: '优先考虑', reason: '第一条', source: 'ai' },
+    { id: 'c2', label: '最省钱', reason: '第二条', source: 'ai' }
+  ]);
+  const withPrefix = normalizeAiAdvice({
+    summary: 's',
+    advice: [{ id: 'c1', label: '优先考虑', reason: 'r', tradeoff: '取舍：贵 ¥200' }]
+  }, candidates);
+  assert.equal(withPrefix.advice[0].tradeoff, '贵 ¥200');
+});
+
+test('ai-advice retries once on invalid JSON and succeeds on second response', async () => {
+  const { mkdtemp, rm } = require('node:fs/promises');
+  const { tmpdir } = require('node:os');
+  const { join } = require('node:path');
+  const { spawn } = require('node:child_process');
+  const { once } = require('node:events');
+  const directory = await mkdtemp(join(tmpdir(), 'flywhere-ai-retry-'));
+  const prompts = [];
+  const provider = http.createServer((request, response) => {
+    let body = '';
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', () => {
+      const parsed = JSON.parse(body);
+      prompts.push(parsed.messages?.at(-1)?.content || '');
+      response.setHeader('Content-Type', 'application/json');
+      if (prompts.length === 1) {
+        return response.end(JSON.stringify({ choices: [{ message: { content: 'not json' } }] }));
+      }
+      return response.end(JSON.stringify({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              summary: '重试后成功。',
+              advice: [{ label: '优先考虑', id: 'c1', reason: '直飞且价格合理' }]
+            })
+          }
+        }]
+      }));
+    });
+  });
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  const providerUrl = `http://127.0.0.1:${provider.address().port}`;
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: join(__dirname, '..'),
+    env: {
+      ...process.env, HOST: '127.0.0.1', PORT: '0',
+      FLYWHERE_CONFIG_PATH: join(directory, 'settings.json'),
+      AI_BASE_URL: providerUrl, AI_API_KEY: 'test-key', MODEL_NAME: 'test-model'
+    }
+  });
+  try {
+    const [stdout] = await once(child.stdout, 'data');
+    const url = stdout.toString().match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
+    assert.ok(url);
+    const res = await fetch(`${url}/api/ai-advice`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: url },
+      body: JSON.stringify({
+        results: [
+          { id: 'c1', city: '厦门', code: 'XMN', date: '2026-12-18', totalPrice: 800, direct: true, journeyDuration: 2.5 },
+          { id: 'c2', city: '成都', code: 'CTU', date: '2026-12-18', totalPrice: 600, direct: false, journeyDuration: 6 }
+        ]
+      })
+    });
+    const data = await res.json();
+    assert.equal(res.status, 200);
+    assert.equal(prompts.length, 2);
+    assert.match(prompts[1], /上一次输出无效/);
+    assert.equal(data.advice.length, 3);
+    assert.equal(data.advice[0].source, 'ai');
+    assert.equal(data.advice[1].source, 'rule');
+  } finally {
+    const exited = once(child, 'exit');
+    child.kill();
+    await exited;
+    await new Promise(resolve => provider.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('ai-advice falls back to rules after retry returns invalid ids', async () => {
+  const { mkdtemp, rm } = require('node:fs/promises');
+  const { tmpdir } = require('node:os');
+  const { join } = require('node:path');
+  const { spawn } = require('node:child_process');
+  const { once } = require('node:events');
+  const directory = await mkdtemp(join(tmpdir(), 'flywhere-ai-fallback-'));
+  let calls = 0;
+  const provider = http.createServer((request, response) => {
+    let body = '';
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', () => {
+      calls++;
+      response.setHeader('Content-Type', 'application/json');
+      return response.end(JSON.stringify({
+        choices: [{
+          message: {
+            content: JSON.stringify({ summary: 'x', advice: [{ label: '优先考虑', id: 'nope', reason: 'r' }] })
+          }
+        }]
+      }));
+    });
+  });
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  const providerUrl = `http://127.0.0.1:${provider.address().port}`;
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: join(__dirname, '..'),
+    env: {
+      ...process.env, HOST: '127.0.0.1', PORT: '0',
+      FLYWHERE_CONFIG_PATH: join(directory, 'settings.json'),
+      AI_BASE_URL: providerUrl, AI_API_KEY: 'test-key', MODEL_NAME: 'test-model'
+    }
+  });
+  try {
+    const [stdout] = await once(child.stdout, 'data');
+    const url = stdout.toString().match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
+    assert.ok(url);
+    const res = await fetch(`${url}/api/ai-advice`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: url },
+      body: JSON.stringify({
+        results: [
+          { id: 'c1', city: '厦门', code: 'XMN', date: '2026-12-18', totalPrice: 800, direct: true, journeyDuration: 2.5 },
+          { id: 'c2', city: '成都', code: 'CTU', date: '2026-12-18', totalPrice: 600, direct: false, journeyDuration: 6 }
+        ]
+      })
+    });
+    const data = await res.json();
+    assert.equal(res.status, 200);
+    assert.equal(calls, 2);
+    assert.equal(data.fallback, true);
+    assert.equal(data.advice.length, 3);
+    assert.equal(data.advice.every(item => item.source === 'rule'), true);
+  } finally {
+    const exited = once(child, 'exit');
+    child.kill();
+    await exited;
+    await new Promise(resolve => provider.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('ai-advice caches response_format incompatibility per endpoint and model', async () => {
+  const { mkdtemp, rm } = require('node:fs/promises');
+  const { tmpdir } = require('node:os');
+  const { join } = require('node:path');
+  const { spawn } = require('node:child_process');
+  const { once } = require('node:events');
+  const directory = await mkdtemp(join(tmpdir(), 'flywhere-ai-schema-cache-'));
+  const requests = [];
+  const provider = http.createServer((request, response) => {
+    let body = '';
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', () => {
+      const parsed = JSON.parse(body);
+      requests.push({ hasResponseFormat: Object.hasOwn(parsed, 'response_format') });
+      response.setHeader('Content-Type', 'application/json');
+      if (Object.hasOwn(parsed, 'response_format')) {
+        response.statusCode = 400;
+        return response.end(JSON.stringify({ error: { message: 'response_format json_schema is not supported' } }));
+      }
+      return response.end(JSON.stringify({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              summary: '已降级为普通 JSON 提示。',
+              advice: [{ label: '优先考虑', id: 'c1', reason: '价格低且直飞' }]
+            })
+          }
+        }]
+      }));
+    });
+  });
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  const providerUrl = `http://127.0.0.1:${provider.address().port}`;
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: join(__dirname, '..'),
+    env: {
+      ...process.env, HOST: '127.0.0.1', PORT: '0',
+      FLYWHERE_CONFIG_PATH: join(directory, 'settings.json'),
+      AI_BASE_URL: providerUrl, AI_API_KEY: 'test-key', MODEL_NAME: 'test-model'
+    }
+  });
+  try {
+    const [stdout] = await once(child.stdout, 'data');
+    const url = stdout.toString().match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
+    assert.ok(url);
+    const body = JSON.stringify({
+      results: [{ id: 'c1', city: '厦门', code: 'XMN', date: '2026-12-18', totalPrice: 800, direct: true, journeyDuration: 2.5 }]
+    });
+    const first = await fetch(`${url}/api/ai-advice`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: url }, body });
+    assert.equal(first.status, 200);
+    assert.deepEqual(requests, [{ hasResponseFormat: true }, { hasResponseFormat: false }]);
+
+    const second = await fetch(`${url}/api/ai-advice`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: url }, body });
+    assert.equal(second.status, 200);
+    assert.deepEqual(requests, [
+      { hasResponseFormat: true },
+      { hasResponseFormat: false },
+      { hasResponseFormat: false }
+    ]);
+  } finally {
+    const exited = once(child, 'exit');
+    child.kill();
+    await exited;
+    await new Promise(resolve => provider.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('selectAiCandidates samples multi-objective candidates and preserves input order', () => {
+  const small = [{ id: 's1' }, { id: 's2' }];
+  assert.equal(selectAiCandidates(small, 30), small);
+
+  const candidates = [];
+  for (let i = 0; i < 39; i++) {
+    candidates.push({
+      id: `t-${i}`,
+      city: `城市${i}`,
+      code: `C${i}`,
+      totalPrice: 300 + i * 10,
+      direct: false,
+      journeyDuration: 8
+    });
+  }
+  const dirItem = {
+    id: 'dir-last',
+    city: '直飞城',
+    code: 'DIR',
+    totalPrice: 2000,
+    direct: true,
+    journeyDuration: 2
+  };
+  candidates.push(dirItem);
+
+  const selected = selectAiCandidates(candidates, 30);
+  assert.equal(selected.length, 30);
+  assert.equal(selected.some(item => item.id === 'dir-last'), true);
+  const indexById = new Map(candidates.map((item, idx) => [item.id, idx]));
+  for (let i = 1; i < selected.length; i++) {
+    assert.ok(indexById.get(selected[i - 1].id) < indexById.get(selected[i].id));
+  }
+});
+
+test('selectAiCandidates increases direct candidates when focus prefers direct flights', () => {
+  const candidates = [];
+  for (let i = 0; i < 28; i++) {
+    candidates.push({
+      id: `tr-${i}`,
+      city: `城市${i}`,
+      code: `C${i}`,
+      totalPrice: 400 + i * 10,
+      direct: false,
+      journeyDuration: 3
+    });
+  }
+  for (let i = 0; i < 12; i++) {
+    candidates.push({
+      id: `dr-${i}`,
+      city: `城市${i}`,
+      code: `C${i}`,
+      totalPrice: 900 + i * 10,
+      direct: true,
+      journeyDuration: 3.5
+    });
+  }
+  const balancedDirect = selectAiCandidates(candidates, 30, '').filter(item => item.direct).length;
+  const focusDirect = selectAiCandidates(candidates, 30, '带家人轻松直飞少折腾').filter(item => item.direct).length;
+  assert.ok(focusDirect > balancedDirect, `expected ${focusDirect} > ${balancedDirect}`);
+});
+
+test('anchorAdvice enforces rule picks and validates numeric claims in reasons', () => {
+  const candidates = [
+    { id: 'A', city: '厦门', code: 'XMN', date: '2026-12-18', backDate: '2026-12-20', totalPrice: 600, direct: false, journeyDuration: 8, duration: 3 },
+    { id: 'B', city: '厦门', code: 'XMN', date: '2026-12-18', backDate: '2026-12-20', totalPrice: 900, direct: true, journeyDuration: 2.5, duration: 2.5 },
+    { id: 'C', city: '成都', code: 'CTU', date: '2026-12-18', backDate: '2026-12-20', totalPrice: 1000, direct: false, journeyDuration: 9, duration: 4 }
+  ];
+  const enriched = enrichAiCandidates(candidates);
+
+  const cheapestOverride = anchorAdvice(
+    [{ label: '最省钱', id: 'C', reason: '最省钱', source: 'ai' }],
+    candidates, enriched, { focus: '' }
+  );
+  assert.equal(cheapestOverride.advice[0].id, 'A');
+  assert.equal(cheapestOverride.advice[0].source, 'rule');
+  assert.deepEqual(cheapestOverride.corrections, [{ label: '最省钱', kind: 'pick' }]);
+
+  const easiestOverride = anchorAdvice(
+    [{ label: '少折腾', id: 'A', reason: '凑合', source: 'ai' }],
+    candidates, enriched, { focus: '' }
+  );
+  assert.equal(easiestOverride.advice[0].id, 'B');
+  assert.equal(easiestOverride.advice[0].source, 'rule');
+
+  const paretoNoFocus = anchorAdvice(
+    [{ label: '优先考虑', id: 'C', reason: '成都好玩', source: 'ai' }],
+    candidates, enriched, { focus: '' }
+  );
+  assert.notEqual(paretoNoFocus.advice[0].id, 'C');
+  assert.equal(paretoNoFocus.advice[0].source, 'rule');
+
+  const paretoWithFocus = anchorAdvice(
+    [{ label: '优先考虑', id: 'C', reason: '想吃辣选成都', source: 'ai' }],
+    candidates, enriched, { focus: '想吃辣' }
+  );
+  assert.equal(paretoWithFocus.advice[0].id, 'C');
+  assert.equal(paretoWithFocus.advice[0].source, 'ai');
+
+  const validReason = anchorAdvice(
+    [{ label: '少折腾', id: 'B', reason: '直飞，比最省钱贵 ¥300', source: 'ai' }],
+    candidates, enriched, { focus: '' }
+  );
+  assert.equal(validReason.advice[0].reason, '直飞，比最省钱贵 ¥300');
+  assert.deepEqual(validReason.corrections, []);
+
+  const wrongPrice = anchorAdvice(
+    [{ label: '少折腾', id: 'B', reason: '只要 ¥500', source: 'ai' }],
+    candidates, enriched, { focus: '' }
+  );
+  assert.equal(wrongPrice.advice[0].id, 'B');
+  assert.equal(wrongPrice.advice[0].source, 'ai');
+  assert.match(wrongPrice.advice[0].reason, /直飞/);
+  assert.deepEqual(wrongPrice.corrections, [{ label: '少折腾', kind: 'reason' }]);
+
+  const validHours = anchorAdvice(
+    [{ label: '少折腾', id: 'B', reason: '总行程 2.5 小时', source: 'ai' }],
+    candidates, enriched, { focus: '' }
+  );
+  assert.equal(validHours.advice[0].reason, '总行程 2.5 小时');
+  assert.deepEqual(validHours.corrections, []);
+
+  const wrongHours = anchorAdvice(
+    [{ label: '少折腾', id: 'B', reason: '总行程 4 小时', source: 'ai' }],
+    candidates, enriched, { focus: '' }
+  );
+  assert.equal(wrongHours.advice[0].id, 'B');
+  assert.equal(wrongHours.advice[0].source, 'ai');
+  assert.match(wrongHours.advice[0].reason, /直飞/);
+  assert.deepEqual(wrongHours.corrections, [{ label: '少折腾', kind: 'reason' }]);
+
+  const commaValid = anchorAdvice(
+    [{ label: '优先考虑', id: 'C', reason: '总价 ¥1,000，比最省钱贵 400 元', source: 'ai' }],
+    candidates, enriched, { focus: '想吃辣' }
+  );
+  assert.equal(commaValid.advice[0].reason, '总价 ¥1,000，比最省钱贵 400 元');
+  assert.deepEqual(commaValid.corrections, []);
+
+  const commaInvalid = anchorAdvice(
+    [{ label: '优先考虑', id: 'C', reason: '总价 ¥1,500', source: 'ai' }],
+    candidates, enriched, { focus: '想吃辣' }
+  );
+  assert.equal(commaInvalid.advice[0].id, 'C');
+  assert.deepEqual(commaInvalid.corrections, [{ label: '优先考虑', kind: 'reason' }]);
+
+  const noDurationCandidates = [
+    { id: 'D1', city: '厦门', code: 'XMN', totalPrice: 600, direct: false },
+    { id: 'D2', city: '成都', code: 'CTU', totalPrice: 800, direct: true }
+  ];
+  const noDurationEnriched = enrichAiCandidates(noDurationCandidates);
+  const noDurationBalanced = anchorAdvice(
+    [{ label: '优先考虑', id: 'D2', reason: '直飞省心', source: 'ai' }],
+    noDurationCandidates, noDurationEnriched, { focus: '' }
+  );
+  assert.equal(noDurationBalanced.advice[0].id, 'D2');
+  assert.equal(noDurationBalanced.advice[0].source, 'ai');
+  assert.deepEqual(noDurationBalanced.corrections, []);
+});
+
+test('selectAiCandidates increases low-weekday weekend flights when focus prefers less leave', () => {
+  const candidates = [];
+  for (let i = 0; i < 28; i++) {
+    candidates.push({
+      id: `wd-${i}`,
+      city: `城市${i}`,
+      code: `C${i}`,
+      date: '2026-12-14',
+      backDate: '2026-12-18',
+      totalPrice: 400 + i * 10,
+      direct: false,
+      journeyDuration: 3
+    });
+  }
+  for (let i = 0; i < 12; i++) {
+    candidates.push({
+      id: `wk-${i}`,
+      city: `城市${i}`,
+      code: `C${i}`,
+      date: '2026-12-18',
+      backDate: '2026-12-20',
+      totalPrice: 900 + i * 10,
+      direct: false,
+      journeyDuration: 3.5
+    });
+  }
+  const countWeekend = list => list.filter(item => item.date === '2026-12-18').length;
+  const baselineWeekend = countWeekend(selectAiCandidates(candidates, 30, ''));
+  const focusWeekend = countWeekend(selectAiCandidates(candidates, 30, '尽量少请假，优先周末或短行程'));
+  assert.ok(focusWeekend > baselineWeekend, `expected ${focusWeekend} > ${baselineWeekend}`);
 });
