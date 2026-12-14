@@ -10,10 +10,11 @@
 
 桌面版将设置保存在当前用户的数据目录。API Key 通过 Electron `safeStorage` 加密后写入，macOS 使用 Keychain，Windows 使用系统加密。已保存的 AI Key 仅用于原接口地址。更换地址后，请填写新地址对应的 Key。
 
-不要提交以下文件：
+查询历史、AI 建议和出行偏好可能包含个人信息。网页版在项目目录保存用户状态，桌面版在应用数据目录保存，界面也会使用本地存储。请勿提交或公开分享以下文件。
 
 - `.env`
-- `.flymap-config.json`
+- `.flymap-config.json`、`.flymap-user-state.json` 及写入时生成的临时文件
+- 桌面应用数据目录中的 `settings.json` 和 `user-state.json`
 - 任何包含 API Key、Cookie 或访问令牌的日志与截图
 
 桌面安装包使用固定的文件列表构建。发布前检查源码、Git 历史和打包内容，确认本机配置、测试文件及密钥没有进入安装包。

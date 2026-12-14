@@ -1,7 +1,10 @@
 const path = require('path');
+const { execFileSync } = require('node:child_process');
 
 const shouldSign = Boolean(process.env.APPLE_TEAM_ID);
 const shouldNotarize = shouldSign && Boolean(process.env.APPLE_ID && process.env.APPLE_APP_PASSWORD);
+const flyaiDirectory = path.join(__dirname, 'node_modules', '@fly-ai', 'flyai-cli');
+const commanderDirectory = path.dirname(require.resolve('commander', { paths: [flyaiDirectory] }));
 
 module.exports = {
   appId: 'com.ayingai.flywhere',
@@ -18,12 +21,21 @@ module.exports = {
     'assets/international-destinations.js',
     'assets/world-land.geojson',
     'package.json',
+    'LICENSE',
     '!node_modules/**/*'
   ],
   extraResources: [
     {
-      from: path.join(__dirname, 'node_modules', '@fly-ai', 'flyai-cli', 'dist', 'flyai-bundle.cjs'),
+      from: path.join(flyaiDirectory, 'dist', 'flyai-bundle.cjs'),
       to: 'flyai-bundle.cjs'
+    },
+    {
+      from: path.join(commanderDirectory, 'LICENSE'),
+      to: 'licenses/commander.txt'
+    },
+    {
+      from: path.join(__dirname, 'node_modules', 'electron', 'LICENSE'),
+      to: 'licenses/electron.txt'
     },
     {
       from: path.join(__dirname, 'desktop', 'flyai-runner.js'),
@@ -37,6 +49,11 @@ module.exports = {
     hardenedRuntime: shouldSign,
     gatekeeperAssess: false,
     identity: shouldSign ? 'Developer ID Application' : '-',
+    // Sign the final app (including both architectures) before building the DMG.
+    sign: shouldSign ? undefined : async ({ app }) => {
+      execFileSync('codesign', ['--force', '--deep', '--sign', '-', app], { stdio: 'inherit' });
+      execFileSync('codesign', ['--verify', '--deep', '--strict', '--verbose=2', app], { stdio: 'inherit' });
+    },
     timestamp: shouldSign ? undefined : 'none',
     notarize: shouldNotarize ? {
       appleId: process.env.APPLE_ID,

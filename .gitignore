@@ -2,6 +2,8 @@
 .env.*
 !.env.example
 .flymap-config.json
+.flymap-user-state.json
+.flymap-user-state.json.*.tmp
 .npmrc
 *.log
 .tmp/
@@ -13,6 +15,7 @@ output/
 .playwright-mcp/
 .DS_Store
 .agents/
+/AGENTS.md
 .claude/
 .firecrawl-fees.json
 logo/

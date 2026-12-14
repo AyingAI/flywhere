@@ -44,12 +44,14 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
-      - run: npm ci
+      # The Windows installer uses NSIS. Squirrel's peer dependencies aren't needed.
+      - run: npm ci --omit=peer
       - run: npm run check
       - run: npm test
       - run: npm run ${{ matrix.script }} -- --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      - run: node scripts/verify-package.js
       - name: Verify macOS code signature
         if: matrix.artifact == 'macos-universal'
         run: |

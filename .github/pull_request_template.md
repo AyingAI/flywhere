@@ -8,7 +8,7 @@
 
 ## 如何验证
 
-- [ ] `npm run check`
-- [ ] 不包含 `.env`、`.flymap-config.json`、密钥、个人路径或敏感截图
+- [ ] `npm run check` 和 `npm test` 通过
+- [ ] 不包含 `.env`、`.flymap-config.json`、`.flymap-user-state.json`、密钥、个人路径或敏感截图
 - [ ] 价格、航班和天气信息没有使用虚构数据
 - [ ] 如果新增外部请求，已说明用途、失败降级和隐私影响

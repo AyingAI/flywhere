@@ -7,12 +7,13 @@
 1. 安装 Node.js 20 或更高版本。
 2. 安装飞猪查询工具：`npm i -g @fly-ai/flyai-cli`。
 3. 运行 `npm start`，打开 `http://127.0.0.1:4173`。
-4. 在“运行设置”中填写自己的飞猪 API Key。不要提交 `.env` 或 `.flymap-config.json`。
+4. 在“运行设置”中填写自己的飞猪 API Key。请勿提交 `.env`、`.flymap-config.json`、`.flymap-user-state.json` 或个人查询截图。
 
-提交前运行：
+桌面开发使用 Node.js 24，运行 `npm ci --omit=peer` 安装构建依赖。运行测试无需真实 API Key，请在允许监听本机回环端口的环境中执行以下检查。
 
 ```bash
 npm run check
+npm test
 ```
 
 ## 产品原则

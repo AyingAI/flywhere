@@ -15,7 +15,7 @@ function loadCli(platform, execute = execFile, dirname) {
     module: { exports: {} }, __dirname: dirname || path.dirname(filename), console,
     process: { platform, env: { FLYWHERE_DESKTOP: '1', FLYWHERE_CONFIG_PATH: path.join(os.tmpdir(), 'flywhere-cli-test-unused.json') } }
   });
-  vm.runInContext(fs.readFileSync(filename, 'utf8') + '\nmodule.exports = { execCapture, runAiCli };', context);
+  vm.runInContext(fs.readFileSync(filename, 'utf8') + '\nmodule.exports = { execCapture, runAiCli, installFlyaiCli, runFlyaiOnce };', context);
   vm.runInContext('detectCli = async () => ({ installed: true, authenticated: true });', context);
   return context.module.exports;
 }
@@ -37,6 +37,26 @@ test('every AI CLI rejects an injected model before spawning', async () => {
     await assert.rejects(runAiCli('正常提示词', cli, 'safe&ver'), /CLI 参数/);
   }
   assert.equal(calls, 0);
+});
+
+test('Windows web mode uses npm shims and where for FlyAI', async () => {
+  const commands = [];
+  const { installFlyaiCli, runFlyaiOnce } = loadCli('win32', (file, args, options, callback) => {
+    commands.push({ file, args: Array.from(args), shell: options.shell });
+    callback(null, '{"status":0}', '');
+  });
+  await installFlyaiCli();
+  assert.equal((await runFlyaiOnce(['--origin', '广州'])).status, 0);
+  assert.deepEqual(commands.map(c => c.file), [
+    '"npm" "--version"',
+    '"npm" "install" "-g" "@fly-ai/flyai-cli" "--no-fund" "--no-audit"',
+    'where',
+    '"flyai" "search-flight" "--origin" "广州"'
+  ]);
+  assert.deepEqual(commands[2].args, ['flyai']);
+  assert.deepEqual(commands.map(c => Boolean(c.shell)), [true, true, false, true]);
+  await assert.rejects(runFlyaiOnce(['--origin', 'invalid&value']), /CLI 参数/);
+  assert.equal(commands.length, 4);
 });
 
 test('Windows cmd shim preserves ordinary arguments and stdin', { skip: process.platform !== 'win32' }, async () => {

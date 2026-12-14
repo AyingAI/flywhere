@@ -15,6 +15,13 @@ const defaultHost = process.env.HOST || '127.0.0.1';
 const desktopMode = process.env.FLYWHERE_DESKTOP === '1';
 const bundledFlyaiPath = process.env.FLYAI_CLI_PATH || '';
 const configPath = process.env.FLYWHERE_CONFIG_PATH ? path.resolve(process.env.FLYWHERE_CONFIG_PATH) : path.join(__dirname, '.flymap-config.json');
+const defaultUserStatePath = process.env.FLYWHERE_USER_STATE_PATH
+  ? path.resolve(process.env.FLYWHERE_USER_STATE_PATH)
+  : (process.env.FLYWHERE_CONFIG_PATH
+      ? path.join(path.dirname(configPath), 'user-state.json')
+      : path.join(__dirname, '.flymap-user-state.json'));
+const USER_HISTORY_LIMIT = 12;
+const USER_STATE_MAX_BYTES = 8 * 1024 * 1024;
 const encryptedValuePrefix = 'safe-storage:';
 let localConfig = loadLocalConfig();
 const feePolicy = { airportConstruction: 50, shortHaulFuelSurcharge: 80, longHaulFuelSurcharge: 140, thresholdKm: 800, updatedAt: '2026-11-05', source: '按航段大圆距离估算；FlyAI 返回实际费用时以接口为准' };
@@ -26,7 +33,7 @@ const airportCoordinates = {
   NKG: [118.86, 31.74], WUH: [114.21, 30.78], CSX: [113.22, 28.19], CGO: [113.84, 34.52], TAO: [120.37, 36.27],
   DLC: [121.54, 38.97], SHE: [123.48, 41.64], HRB: [126.25, 45.62], URC: [87.47, 43.91], KHG: [76.02, 39.54],
   LHW: [103.62, 36.51], XNN: [101.45, 36.53], LXA: [90.91, 29.30], NNG: [108.17, 22.61], KWE: [106.80, 26.54],
-  LYG: [119.18, 34.62]
+  LYG: [119.18, 34.62], TSN: [117.35, 39.12]
 };
 const cityCoordinates = { 喀什: airportCoordinates.KHG, 北京: airportCoordinates.BJS, 广州: airportCoordinates.CAN, 上海: airportCoordinates.SHA, 成都: airportCoordinates.CTU, 深圳: airportCoordinates.SZX, 连云港: airportCoordinates.LYG };
 // FlyAI can resolve these codes as cities, so use unambiguous airport names.
@@ -35,9 +42,12 @@ const domesticExplorationCities = [
   '北京', '上海', '成都', '重庆', '昆明', '西安', '厦门', '福州', '泉州', '海口', '三亚', '杭州', '南京', '宁波', '温州', '武汉', '长沙', '郑州', '青岛', '济南',
   '大连', '沈阳', '长春', '哈尔滨', '贵阳', '桂林', '南宁', '北海', '珠海', '兰州', '西宁', '银川', '乌鲁木齐', '喀什', '拉萨', '大理', '丽江', '西双版纳',
   '南昌', '合肥', '太原', '石家庄', '呼和浩特', '烟台', '威海', '张家界', '宜昌', '徐州', '无锡', '常州', '扬州', '台州', '揭阳', '湛江', '惠州',
-  '香港', '澳门', '台北', '高雄'
+  '天津', '香港', '澳门', '台北', '高雄'
 ];
 const domesticCitySet = new Set(['广州', '深圳', ...domesticExplorationCities]);
+const foreignDestinationCities = internationalDestinations.filter(city => city.region !== '港澳台');
+const foreignCityNameSet = new Set(foreignDestinationCities.map(city => normalizedDomesticCityName(city.name)));
+const foreignCityCodeSet = new Set(foreignDestinationCities.flatMap(city => [city.code, city.cityCode, ...(city.airports || [])].filter(Boolean)));
 const regionalAirportCodes = new Set(['HKG', 'MFM', 'TPE', 'TSA', 'KHH', 'RMQ', 'TNN', 'TTT', 'HUN', 'MZG', 'KNH', 'CYI']);
 const explorationDestinationLimit = 10;
 const minimumExplorationDestinations = 6;
@@ -92,7 +102,7 @@ function effective(name) {
 function safeStorage() {
   if (!desktopMode) return null;
   const storage = require('electron').safeStorage;
-  if (!storage.isEncryptionAvailable()) throw new Error('macOS Keychain 当前不可用，无法安全保存 API Key');
+  if (!storage.isEncryptionAvailable()) throw new Error('系统密钥存储当前不可用，无法安全保存 API Key');
   return storage;
 }
 
@@ -122,6 +132,61 @@ function writeLocalConfig(next) {
   fs.writeFileSync(configPath, `${JSON.stringify(stored, null, 2)}\n`, { mode: 0o600 });
   fs.chmodSync(configPath, 0o600);
   modelsCache = { expiresAt: 0, models: [] };
+}
+
+function emptyUserState() {
+  return { history: [], visited: [], origin: '', passengers: '', scope: '' };
+}
+
+function sanitizeUserState(input, base = emptyUserState()) {
+  const { exists: _ignored, ...baseFields } = base && typeof base === 'object' ? base : {};
+  const next = { ...emptyUserState(), ...baseFields };
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return next;
+  if (Object.prototype.hasOwnProperty.call(input, 'history') && Array.isArray(input.history)) {
+    next.history = input.history
+      .filter(record => record && typeof record.id === 'string' && record.query && Array.isArray(record.results))
+      .slice(0, USER_HISTORY_LIMIT);
+  }
+  if (Object.prototype.hasOwnProperty.call(input, 'visited') && Array.isArray(input.visited)) {
+    next.visited = [...new Set(input.visited.map(code => String(code || '').trim()).filter(Boolean))].slice(0, 500);
+  }
+  if (Object.prototype.hasOwnProperty.call(input, 'origin') && typeof input.origin === 'string') {
+    next.origin = input.origin.trim().slice(0, 120);
+  }
+  if (Object.prototype.hasOwnProperty.call(input, 'passengers')) {
+    const p = String(input.passengers ?? '').trim();
+    next.passengers = /^[1-6]$/.test(p) ? p : '';
+  }
+  if (Object.prototype.hasOwnProperty.call(input, 'scope')) {
+    next.scope = ['domestic', 'international'].includes(input.scope) ? input.scope : '';
+  }
+  return next;
+}
+
+function readUserState(filePath) {
+  if (!fs.existsSync(filePath)) return { ...emptyUserState(), exists: false };
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return { ...sanitizeUserState(parsed), exists: true };
+  } catch {
+    return { ...emptyUserState(), exists: true };
+  }
+}
+
+function writeUserState(filePath, patch) {
+  const current = readUserState(filePath);
+  const merged = sanitizeUserState(patch, current);
+  const directory = path.dirname(filePath);
+  fs.mkdirSync(directory, { recursive: true });
+  const tempPath = path.join(directory, `${path.basename(filePath)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
+  try {
+    fs.writeFileSync(tempPath, `${JSON.stringify(merged)}\n`, { mode: 0o600, flag: 'wx' });
+    fs.renameSync(tempPath, filePath);
+  } catch (error) {
+    if (error.code !== 'EEXIST') fs.rmSync(tempPath, { force: true });
+    throw error;
+  }
+  return { ...merged, exists: true };
 }
 
 function safeExecCwd() {
@@ -225,19 +290,19 @@ const cliSpawnShell = process.platform === 'win32';
 async function installFlyaiCli() {
   if (desktopMode && bundledFlyaiPath) return;
   try {
-    await execCapture('npm', ['--version']);
+    await execCapture('npm', ['--version'], { shell: cliSpawnShell });
   } catch {
     throw new Error('没有找到 Node.js/npm，暂时无法自动安装。请先安装 Node.js 20 或更高版本后重试。');
   }
   try {
-    await execCapture('npm', ['install', '-g', '@fly-ai/flyai-cli', '--no-fund', '--no-audit'], { timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
+    await execCapture('npm', ['install', '-g', '@fly-ai/flyai-cli', '--no-fund', '--no-audit'], { shell: cliSpawnShell, timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
   } catch (error) {
     const message = String(error.message || '');
     if (/EACCES|permission denied/i.test(message)) throw new Error('当前用户没有全局安装权限。请用拥有 Node.js 安装权限的账户重试，或联系设备管理员。');
     if (/ENOTFOUND|network|fetch failed|timed out/i.test(message)) throw new Error('无法下载飞猪查询组件，请检查网络后重试。');
     throw new Error('安装飞猪查询组件失败，请稍后重试。');
   }
-  try { await execCapture('which', ['flyai']); }
+  try { await execCapture(pathLocator, ['flyai']); }
   catch { throw new Error('组件已下载，但当前服务还未找到 flyai。请关闭并重新打开本应用后再次检测。'); }
 }
 
@@ -331,7 +396,7 @@ async function publicSettings() {
   const detectedCli = await Promise.all(Object.keys(cliDefinitions).map(detectCli));
   const cli = detectedCli.map(({ path: _localPath, ...status }) => status);
   let flyaiCliInstalled = Boolean(bundledFlyaiPath && fs.existsSync(bundledFlyaiPath));
-  if (!flyaiCliInstalled) try { flyaiCliInstalled = Boolean(await execCapture('which', ['flyai'])); } catch {}
+  if (!flyaiCliInstalled) try { flyaiCliInstalled = Boolean(await execCapture(pathLocator, ['flyai'])); } catch {}
   const aiApiKey = effective('AI_API_KEY');
   const flyaiApiKey = effective('FLYAI_API_KEY');
   return {
@@ -479,7 +544,23 @@ async function weatherForecast(payload) {
   resolved.forEach((location, index) => {
     const daily = forecasts[index]?.daily || {}; const minValues = (daily.temperature_2m_min || []).map(Number).filter(Number.isFinite); const maxValues = (daily.temperature_2m_max || []).map(Number).filter(Number.isFinite); const rainValues = (daily.precipitation_probability_max || []).map(Number).filter(Number.isFinite);
     if (!minValues.length || !maxValues.length) return;
-    weather[location.code] = { city: location.city, latitude: location.latitude, longitude: location.longitude, code: Number(daily.weather_code?.[0] ?? -1), min: Math.round(Math.min(...minValues)), max: Math.round(Math.max(...maxValues)), rain: rainValues.length ? Math.round(Math.max(...rainValues)) : null, startDate, endDate, provider: 'Open-Meteo' };
+    const dailyByDate = {};
+    const times = Array.isArray(daily.time) ? daily.time : [];
+    times.forEach((dateStr, dayIndex) => {
+      const tMin = Number(daily.temperature_2m_min?.[dayIndex]);
+      const tMax = Number(daily.temperature_2m_max?.[dayIndex]);
+      if (!dateStr || !Number.isFinite(tMin) || !Number.isFinite(tMax)) return;
+      const tCode = Number(daily.weather_code?.[dayIndex] ?? -1);
+      const rawRain = daily.precipitation_probability_max?.[dayIndex];
+      const tRain = rawRain === null || rawRain === undefined || rawRain === '' ? NaN : Number(rawRain);
+      dailyByDate[dateStr] = {
+        code: Number.isFinite(tCode) ? tCode : -1,
+        min: Math.round(tMin),
+        max: Math.round(tMax),
+        rain: Number.isFinite(tRain) ? Math.round(tRain) : null
+      };
+    });
+    weather[location.code] = { city: location.city, latitude: location.latitude, longitude: location.longitude, code: Number(daily.weather_code?.[0] ?? -1), min: Math.round(Math.min(...minValues)), max: Math.round(Math.max(...maxValues)), rain: rainValues.length ? Math.round(Math.max(...rainValues)) : null, startDate, endDate, daily: dailyByDate, provider: 'Open-Meteo' };
   });
   const data = { weather, coordinates, available: Boolean(Object.keys(weather).length), startDate, endDate };
   weatherCache.set(cacheKey, { data, expiresAt: Date.now() + 30 * 60 * 1000 });
@@ -487,24 +568,22 @@ async function weatherForecast(payload) {
   return data;
 }
 
-function runFlyaiOnce(args, model, timeout = 90000, subcommand = 'search-flight') {
+async function runFlyaiOnce(args, model, timeout = 90000, subcommand = 'search-flight') {
   const apiKey = effective('FLYAI_API_KEY');
   if (flyaiRunner) {
     return flyaiRunner(subcommand === 'search-flight'
       ? { args, model, apiKey, timeout }
       : { command: subcommand, args, model, apiKey, timeout });
   }
-  return new Promise((resolve, reject) => {
-    const env = { ...process.env, FLYAI_API_KEY: apiKey };
-    if (model) env.MODEL_NAME = model;
-    const command = bundledFlyaiPath ? process.execPath : 'flyai';
-    const commandArgs = bundledFlyaiPath ? [bundledFlyaiPath, subcommand, ...args] : [subcommand, ...args];
-    if (bundledFlyaiPath && process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1';
-    execFile(command, commandArgs, { env, timeout, maxBuffer: 12 * 1024 * 1024 }, (error, stdout, stderr) => {
-      if (error) return reject(new Error(stderr.trim() || error.message));
-      try { resolve(JSON.parse(stdout)); } catch { reject(new Error('FlyAI 返回了无法解析的数据')); }
-    });
+  const env = { ...process.env, FLYAI_API_KEY: apiKey };
+  if (model) env.MODEL_NAME = model;
+  const command = bundledFlyaiPath ? process.execPath : 'flyai';
+  const commandArgs = bundledFlyaiPath ? [bundledFlyaiPath, subcommand, ...args] : [subcommand, ...args];
+  if (bundledFlyaiPath && process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1';
+  const stdout = await execCapture(command, commandArgs, {
+    env, timeout, maxBuffer: 12 * 1024 * 1024, shell: !bundledFlyaiPath && cliSpawnShell
   });
+  try { return JSON.parse(stdout); } catch { throw new Error('FlyAI 返回了无法解析的数据'); }
 }
 
 function flyaiCacheKey(args, model, strict, subcommand = 'search-flight') {
@@ -528,12 +607,13 @@ function runFlyai(args, model, { deadline, strict = false, subcommand = 'search-
         if (remaining <= 0) throw new Error('FlyAI 查询超时');
         const timeout = strict ? Math.min(remaining, 12000) : remaining;
         const data = await runFlyaiOnce(args, model, timeout, subcommand);
-        if (strict && data?.status != null && Number(data.status) !== 0) {
+        if (subcommand === 'search-flight' && data?.status != null && Number(data.status) !== 0) {
           throw new Error(String(data.message || '航班查询未完成'));
         }
         flyaiNextRunAt = Date.now() + 450;
-        const hasFlightItems = !strict || data?.data?.itemList?.length > 0;
-        if (hasFlightItems) {
+        const okStatus = data?.status == null || Number(data.status) === 0;
+        const hasPayload = subcommand !== 'search-flight' || data?.data?.itemList?.length > 0;
+        if (okStatus && hasPayload) {
           flyaiCache.set(key, { data, expiresAt: Date.now() + 10 * 60 * 1000 });
           if (flyaiCache.size > 120) flyaiCache.delete(flyaiCache.keys().next().value);
         }
@@ -623,7 +703,9 @@ function value(item, keys) {
   for (const key of keys) {
     const raw = item?.[key];
     if (raw !== undefined && raw !== null && raw !== '') {
-      const number = Number(String(raw).replace(/[^0-9.]/g, ''));
+      const cleaned = String(raw).replace(/[^0-9.]/g, '');
+      if (!cleaned || !/^\d+(?:\.\d+)?$/.test(cleaned)) continue;
+      const number = Number(cleaned);
       if (Number.isFinite(number)) return number;
     }
   }
@@ -709,7 +791,7 @@ function normalize(data) {
     if (item?.journeys?.length !== 1) return [];
     const flight = normalizeJourney(item.journeys[0], item.totalDuration);
     const fare = value(item, ['ticketPrice', 'adultPrice', 'price']);
-    if (!flight || !flight.time || fare === null) return [];
+    if (!flight || !flight.time || fare === null || fare <= 0) return [];
     return [{
       ...flight, fare, fee: value(item, ['taxFee', 'tax']),
       estimatedFee: flight.international ? null : estimatedJourneyFee(flight.segments), jumpUrl: item.jumpUrl
@@ -756,18 +838,30 @@ function upcomingWeekends(count = 4, stayDays = 3, now = new Date()) {
   return windows;
 }
 
-function sliceDateRange(startIso, endIso, maxDays = 7, maxSlices = 4) {
+function sliceDateRange(startIso, endIso, maxDays = 7, maxSlices = 7) {
   const totalDays = Math.max(0, diffDaysIso(startIso, endIso)) + 1;
   if (totalDays <= maxDays) return [{ start: startIso, end: endIso }];
-  const sliceCount = Math.min(maxSlices, Math.ceil(totalDays / maxDays));
-  const step = Math.floor(totalDays / sliceCount);
+  if (totalDays <= maxDays * maxSlices) {
+    const sliceCount = Math.ceil(totalDays / maxDays);
+    const baseLen = Math.floor(totalDays / sliceCount);
+    const remainder = totalDays % sliceCount;
+    const slices = [];
+    let offset = 0;
+    for (let i = 0; i < sliceCount; i++) {
+      const len = baseLen + (i < remainder ? 1 : 0);
+      const start = addDaysIso(startIso, offset);
+      const end = addDaysIso(startIso, offset + len - 1);
+      slices.push({ start, end });
+      offset += len;
+    }
+    return slices;
+  }
+  if (maxSlices <= 1) return [{ start: startIso, end: addDaysIso(startIso, maxDays - 1) }];
   const slices = [];
-  for (let i = 0; i < sliceCount; i++) {
-    const startOffset = Math.round((i * totalDays) / sliceCount);
-    const span = Math.min(maxDays - 1, Math.max(0, step - 1));
+  for (let i = 0; i < maxSlices; i++) {
+    const startOffset = Math.round((i * (totalDays - maxDays)) / (maxSlices - 1));
     const start = addDaysIso(startIso, startOffset);
-    const candidateEnd = i === sliceCount - 1 ? endIso : addDaysIso(start, span);
-    const end = candidateEnd > endIso ? endIso : candidateEnd;
+    const end = addDaysIso(startIso, startOffset + maxDays - 1);
     slices.push({ start, end });
   }
   return slices;
@@ -848,7 +942,17 @@ function normalizedDomesticCityName(value) {
 }
 
 function isDomesticDestination(item) {
-  return domesticCitySet.has(normalizedDomesticCityName(item?.city));
+  if (typeof item?.domestic === 'boolean') return item.domestic;
+  const normalized = normalizedDomesticCityName(item?.city);
+  const lastSegment = Array.isArray(item?.segments) ? item.segments.at(-1) : null;
+  if (typeof lastSegment?.arrCityAbroad === 'boolean') {
+    return !lastSegment.arrCityAbroad || domesticCitySet.has(normalized);
+  }
+  if (domesticCitySet.has(normalized)) return true;
+  const code = String(item?.code || lastSegment?.arrCityCode || '').trim().toUpperCase();
+  if (foreignCityNameSet.has(normalized) || foreignCityCodeSet.has(code)) return false;
+  if (item?.international === true) return false;
+  return Boolean(normalized || code);
 }
 
 function stableExplorationTargets(query, existingCities) {
@@ -864,9 +968,24 @@ function domesticPriceSort(a, b) {
   return Number(!isDomesticDestination(a)) - Number(!isDomesticDestination(b)) || Number(a.totalPrice ?? a.fare) - Number(b.totalPrice ?? b.fare);
 }
 
+function isChronologicallyValidRoundTrip(out, back) {
+  if (!back) return true;
+  const outArrDate = out?.arrivalDate || out?.date || '';
+  const backDepDate = back?.date || '';
+  if (!outArrDate || !backDepDate) return true;
+  if (outArrDate > backDepDate) return false;
+  if (outArrDate === backDepDate) {
+    const outArrTime = out?.arrivalTime || out?.time || '';
+    const backDepTime = back?.time || '';
+    if (outArrTime && backDepTime && outArrTime >= backDepTime) return false;
+  }
+  return true;
+}
+
 function roundTripCombinations(outboundOptions, inboundOptions, query) {
   const combinations = [];
   for (const out of outboundOptions) for (const back of inboundOptions) {
+    if (!isChronologicallyValidRoundTrip(out, back)) continue;
     if (out.layoverMinutes + back.layoverMinutes <= 4 * 60) combinations.push(makeResult(out, back, query));
   }
   return combinations;
@@ -880,7 +999,6 @@ function searchCacheKey(query) {
     windowStart: query.windowStart || '',
     windowEnd: query.windowEnd || '',
     stayDays: query.stayDays || '',
-    maxBudget: query.maxBudget || '',
     origin: query.origin || '广州',
     originAirport: query.originAirport,
     passengers: query.passengers || 1,
@@ -925,6 +1043,7 @@ async function searchFresh(query) {
   const outboundSearches = await Promise.allSettled(sortTypes.map(sortType => runFlyai([...common, '--sort-type', sortType, ...(destination ? ['--destination', destination] : []), ...dateArgs(query, 'dep')], model)));
   const successful = outboundSearches.filter(item => item.status === 'fulfilled').map(item => item.value);
   if (!successful.length) throw outboundSearches[0]?.reason || new Error('航班查询没有返回结果');
+  let hasFailures = outboundSearches.some(item => item.status === 'rejected');
   const outboundNormalized = successful.flatMap(normalizeOutbound);
   const attemptedDomesticCities = new Set(outboundNormalized.filter(isDomesticDestination).map(item => normalizedDomesticCityName(item.city)));
   if (!destination) {
@@ -934,6 +1053,7 @@ async function searchFresh(query) {
     const targets = stableExplorationTargets(query, attemptedDomesticCities).slice(0, needed);
     targets.forEach(city => attemptedDomesticCities.add(city));
     const supplements = await Promise.allSettled(targets.map(city => runFlyai([...common, '--sort-type', '3', '--destination', city, ...dateArgs(query, 'dep')], model)));
+    if (supplements.some(item => item.status === 'rejected')) hasFailures = true;
     outboundNormalized.push(...supplements.filter(item => item.status === 'fulfilled').flatMap(item => normalizeOutbound(item.value)));
   }
   const outbound = outboundNormalized.filter(outboundMatches);
@@ -944,14 +1064,20 @@ async function searchFresh(query) {
   });
   const destinations = [...groups.values()].sort((a, b) => Number(!isDomesticDestination(a[0])) - Number(!isDomesticDestination(b[0])) || Math.min(...a.map(item => item.fare)) - Math.min(...b.map(item => item.fare)) || Math.min(...a.map(item => item.duration)) - Math.min(...b.map(item => item.duration))).map(uniqueFlights);
   if (query.trip === 'oneway') {
-    return destinations.flat().map(f => makeResult(f, null, query)).sort(domesticPriceSort).map((item, index) => ({ ...item, rank: index + 1 }));
+    const results = destinations.flat().map(f => makeResult(f, null, query)).sort(domesticPriceSort).map((item, index) => ({ ...item, rank: index + 1 }));
+    return { results, incomplete: hasFailures };
   }
   const results = [];
+  let returnFailures = 0;
+  let lastReturnError = null;
   for (const outboundOptions of destinations) {
     try {
       const inboundOptions = await returnFlights(outboundOptions[0].code);
       results.push(...roundTripCombinations(outboundOptions, inboundOptions, query));
-    } catch {
+    } catch (error) {
+      returnFailures++;
+      hasFailures = true;
+      lastReturnError ||= error;
       continue;
     }
   }
@@ -974,12 +1100,18 @@ async function searchFresh(query) {
           results.push(...combinations);
           matchedDestinations.add(fallbackAirport.code);
         }
-      } catch {
+      } catch (error) {
+        hasFailures = true;
+        lastReturnError ||= error;
         continue;
       }
     }
   }
-  return results.filter(Boolean).sort(domesticPriceSort).map((item, index) => ({ ...item, rank: index + 1 }));
+  if (!results.length && returnFailures > 0 && lastReturnError) {
+    throw lastReturnError;
+  }
+  const sortedResults = results.filter(Boolean).sort(domesticPriceSort).map((item, index) => ({ ...item, rank: index + 1 }));
+  return { results: sortedResults, incomplete: hasFailures };
 }
 
 function yuanAmount(item, fields) {
@@ -1014,8 +1146,7 @@ function matchingInternationalLegs(out, back, query) {
   if (toAirport && (out.arrivalAirport?.code !== toAirport ||
     (back && back.departureAirport?.code !== toAirport))) return false;
   if (back && (out.code !== back.departureCityCode || out.departureCityCode !== back.code)) return false;
-  return !back || !(out.arrivalDate > back.date ||
-    (out.arrivalDate === back.date && out.arrivalTime >= back.time));
+  return isChronologicallyValidRoundTrip(out, back);
 }
 
 function internationalItinerary(item, query) {
@@ -1154,13 +1285,9 @@ function summarizeDates(results) {
 }
 
 function finalizeExplorationResults(rawResults, query) {
-  const budget = Number(query.maxBudget);
-  const filtered = Number.isFinite(budget) && budget > 0
-    ? rawResults.filter(item => item.totalPrice <= budget)
-    : rawResults;
   const sortFn = query.scope === 'international' ? compareQuotedPrice : domesticPriceSort;
   const deduped = new Map();
-  for (const item of filtered) {
+  for (const item of rawResults) {
     const prev = deduped.get(item.id);
     if (!prev || sortFn(item, prev) < 0) deduped.set(item.id, item);
   }
@@ -1182,14 +1309,12 @@ async function searchDomesticWindow(query, windowQuery, { maxCities = 8 } = {}) 
     reasonableItinerary(flight) && matchesDomesticPreferences(flight, windowQuery);
   const outboundMatches = flight => matches(flight, windowQuery.outTimeStart, windowQuery.outTimeEnd);
   const sortTypes = destination ? ['3', '8'] : ['3'];
-  const budgetArg = windowQuery.trip === 'oneway' && Number(windowQuery.maxBudget) > 0
-    ? ['--max-price', String(Math.ceil(Number(windowQuery.maxBudget) / Math.max(1, Number(windowQuery.passengers || 1))))]
-    : [];
   const outboundSearches = await Promise.allSettled(sortTypes.map(sortType =>
-    runFlyai([...common, '--sort-type', sortType, ...(destination ? ['--destination', destination] : []), ...budgetArg, ...dateArgs(windowQuery, 'dep')], model)
+    runFlyai([...common, '--sort-type', sortType, ...(destination ? ['--destination', destination] : []), ...dateArgs(windowQuery, 'dep')], model)
   ));
   const successful = outboundSearches.filter(item => item.status === 'fulfilled').map(item => item.value);
   if (!successful.length) throw outboundSearches[0]?.reason || new Error('航班查询没有返回结果');
+  const outboundFailed = outboundSearches.some(item => item.status === 'rejected');
   const outbound = successful.flatMap(normalizeOutbound).filter(outboundMatches);
   const groups = new Map();
   for (const flight of outbound) {
@@ -1201,9 +1326,11 @@ async function searchDomesticWindow(query, windowQuery, { maxCities = 8 } = {}) 
     .slice(0, destination ? groups.size : maxCities)
     .map(uniqueFlights);
   if (windowQuery.trip === 'oneway') {
-    return destinations.flat().map(flight => makeResult(flight, null, query));
+    return { results: destinations.flat().map(flight => makeResult(flight, null, query)), incomplete: outboundFailed };
   }
   const results = [];
+  let failedReturns = 0;
+  let lastReturnError = null;
   for (const outboundOptions of destinations) {
     try {
       const args = ['--origin', outboundOptions[0].code, '--destination', origin, '--sort-type', '3', ...dateArgs(windowQuery, 'back')];
@@ -1215,11 +1342,16 @@ async function searchDomesticWindow(query, windowQuery, { maxCities = 8 } = {}) 
         matches(flight, windowQuery.backTimeStart, windowQuery.backTimeEnd)
       ));
       results.push(...roundTripCombinations(outboundOptions, inboundOptions, query));
-    } catch {
+    } catch (error) {
+      failedReturns++;
+      lastReturnError ||= error;
       continue;
     }
   }
-  return results;
+  if (!results.length && failedReturns > 0 && failedReturns === destinations.length && lastReturnError) {
+    throw lastReturnError;
+  }
+  return { results, incomplete: outboundFailed || failedReturns > 0 };
 }
 
 async function searchWeekend(query, onProgress) {
@@ -1230,9 +1362,14 @@ async function searchWeekend(query, onProgress) {
   const deadline = Date.now() + 45000;
   let lastError = null;
   let completedWindows = 0;
+  let windowsWithResult = 0;
+  let hasFailures = false;
 
   for (let i = 0; i < windows.length; i++) {
-    if (Date.now() >= deadline) break;
+    if (Date.now() >= deadline) {
+      hasFailures = true;
+      break;
+    }
     const w = windows[i];
     if (onProgress) {
       onProgress({ phase: 'weekend', completed: i, planned: windows.length, matched: matchedCities.size, currentLabel: w.label });
@@ -1246,22 +1383,26 @@ async function searchWeekend(query, onProgress) {
     try {
       const response = international
         ? await searchInternational(windowQuery, () => {}, deadline)
-        : { results: await searchDomesticWindow(query, windowQuery, { maxCities: 8 }) };
-      completedWindows++;
+        : await searchDomesticWindow(query, windowQuery, { maxCities: 8 });
+      const windowIncomplete = Boolean(response.incomplete || (response.coverage && response.coverage.completed < response.coverage.planned));
+      if (windowIncomplete) hasFailures = true;
+      else completedWindows++;
+      windowsWithResult++;
       for (const item of response.results || []) {
         rawResults.push(item);
         matchedCities.add(item.code);
       }
     } catch (error) {
+      hasFailures = true;
       lastError = error;
     }
   }
-  if (!completedWindows && !rawResults.length && lastError) throw lastError;
+  if (!windowsWithResult && !rawResults.length && lastError) throw lastError;
   const results = finalizeExplorationResults(rawResults, query);
   const dateSummary = summarizeDates(results);
   const coverage = { phase: 'weekend', completed: completedWindows, planned: windows.length, matched: new Set(results.map(item => item.code)).size };
   if (onProgress) onProgress(coverage);
-  return { results, dateSummary, coverage };
+  return { results, dateSummary, coverage, incomplete: hasFailures || completedWindows < windows.length };
 }
 
 async function searchFlexible(query, onProgress) {
@@ -1281,33 +1422,42 @@ async function searchFlexible(query, onProgress) {
       sampleDates.push(addDaysIso(query.windowStart, offset));
     }
     let completed = 0;
+    let datesWithResult = 0;
+    let hasFailures = false;
     for (let i = 0; i < sampleDates.length; i++) {
-      if (Date.now() >= deadline) break;
+      if (Date.now() >= deadline) {
+        hasFailures = true;
+        break;
+      }
       const depDate = sampleDates[i];
       const backDate = query.trip === 'oneway' ? '' : addDaysIso(depDate, stayDays);
       if (onProgress) {
-        onProgress({ phase: 'flexible', completed: i, planned: sampleDates.length, matched: matchedCities.size, currentLabel: `${Number(depDate.slice(5, 7))}/${Number(depDate.slice(8, 10))}` });
+        onProgress({ phase: 'flexible', completed, planned: sampleDates.length, matched: matchedCities.size, currentLabel: `${Number(depDate.slice(5, 7))}/${Number(depDate.slice(8, 10))}` });
       }
       try {
         const res = await searchInternational({ ...query, dateMode: 'fixed', depDate, backDate }, () => {}, deadline);
-        completed++;
+        const dateIncomplete = Boolean(res.coverage && res.coverage.completed < res.coverage.planned);
+        if (dateIncomplete) hasFailures = true;
+        else completed++;
+        datesWithResult++;
         for (const item of res.results || []) {
           rawResults.push(item);
           matchedCities.add(item.code);
         }
       } catch (error) {
+        hasFailures = true;
         lastError = error;
       }
     }
-    if (!completed && !rawResults.length && lastError) throw lastError;
+    if (!datesWithResult && !rawResults.length && lastError) throw lastError;
     const results = finalizeExplorationResults(rawResults, query);
     const dateSummary = summarizeDates(results);
     const coverage = { phase: 'flexible', completed, planned: sampleDates.length, matched: new Set(results.map(item => item.code)).size };
     if (onProgress) onProgress(coverage);
-    return { results, dateSummary, coverage };
+    return { results, dateSummary, coverage, incomplete: hasFailures || completed < sampleDates.length };
   }
 
-  const slices = sliceDateRange(query.windowStart, query.windowEnd, 7, 4);
+  const slices = sliceDateRange(query.windowStart, query.windowEnd, 7, 7);
   const airport = query.originAirport;
   const origin = airport ? (airportSearchNames[airport] || airport) : (query.origin || '广州');
   const destination = query.destination && query.destination !== 'all' ? query.destination : null;
@@ -1324,26 +1474,40 @@ async function searchFlexible(query, onProgress) {
 
   const outboundNormalized = [];
   let sliceSuccess = 0;
+  let anyOutboundSucceeded = false;
+  let failedSlices = 0;
+  let timedOut = false;
   for (let i = 0; i < slices.length; i++) {
+    if (Date.now() >= deadline) {
+      timedOut = true;
+      break;
+    }
     const slice = slices[i];
     if (onProgress) {
       onProgress({ phase: 'flexible', completed: i, planned: slices.length + 1, matched: matchedCities.size, currentLabel: `${slice.start.slice(5)}–${slice.end.slice(5)}` });
     }
-    const sortTypes = destination ? ['3', '8'] : ['3'];
+    const sortTypes = destination && slices.length <= 4 ? ['3', '8'] : ['3'];
     const responses = await Promise.allSettled(sortTypes.map(sortType =>
       runFlyai([...common, '--sort-type', sortType, ...(destination ? ['--destination', destination] : []), '--dep-date-start', slice.start, '--dep-date-end', slice.end], model)
     ));
     const ok = responses.filter(item => item.status === 'fulfilled').map(item => item.value);
     if (ok.length) {
-      sliceSuccess++;
+      anyOutboundSucceeded = true;
       outboundNormalized.push(...ok.flatMap(normalizeOutbound));
+    }
+    if (ok.length === responses.length) {
+      sliceSuccess++;
     } else {
-      lastError ||= responses[0]?.reason;
+      failedSlices++;
+      lastError ||= responses.find(item => item.status === 'rejected')?.reason;
     }
   }
-  if (!sliceSuccess && lastError) throw lastError;
+  if (!anyOutboundSucceeded && lastError) throw lastError;
 
   const outbound = outboundNormalized.filter(outboundMatches);
+  let failedReturns = 0;
+  let lastReturnError = null;
+  let selectedPairsCount = 0;
   if (query.trip === 'oneway') {
     for (const f of uniqueFlights(outbound)) rawResults.push(makeResult(f, null, query));
   } else {
@@ -1379,9 +1543,13 @@ async function searchFlexible(query, onProgress) {
       if (!added) break;
       roundIdx++;
     }
+    selectedPairsCount = selectedPairs.length;
     const inboundCache = new Map();
     for (let i = 0; i < selectedPairs.length; i++) {
-      if (Date.now() >= deadline) break;
+      if (Date.now() >= deadline) {
+        timedOut = true;
+        break;
+      }
       const pair = selectedPairs[i];
       const backDate = addDaysIso(pair.depDate, stayDays);
       const inboundKey = `${pair.code}|${backDate}`;
@@ -1396,10 +1564,12 @@ async function searchFlexible(query, onProgress) {
             inScope(flight) && (!airport || flight.arrivalAirport?.code === airport) &&
             matches(flight, query.backTimeStart, query.backTimeEnd)
           ));
-        } catch {
+          inboundCache.set(inboundKey, inboundOptions);
+        } catch (error) {
+          failedReturns++;
+          lastReturnError ||= error;
           inboundOptions = [];
         }
-        inboundCache.set(inboundKey, inboundOptions);
       }
       const combined = roundTripCombinations(pair.flights, inboundOptions, query);
       for (const item of combined) {
@@ -1408,11 +1578,21 @@ async function searchFlexible(query, onProgress) {
       }
     }
   }
+  if (!rawResults.length && failedReturns > 0 && failedReturns === selectedPairsCount && lastReturnError) {
+    throw lastReturnError;
+  }
   const results = finalizeExplorationResults(rawResults, query);
   const dateSummary = summarizeDates(results);
-  const coverage = { phase: 'flexible', completed: slices.length + 1, planned: slices.length + 1, matched: new Set(results.map(item => item.code)).size };
+  const inboundPhaseDone = query.trip === 'oneway' || (!timedOut && failedReturns === 0);
+  const coverage = {
+    phase: 'flexible',
+    completed: sliceSuccess + (inboundPhaseDone ? 1 : 0),
+    planned: slices.length + 1,
+    failed: failedSlices + failedReturns,
+    matched: new Set(results.map(item => item.code)).size
+  };
   if (onProgress) onProgress(coverage);
-  return { results, dateSummary, coverage };
+  return { results, dateSummary, coverage, incomplete: failedSlices > 0 || failedReturns > 0 || timedOut };
 }
 
 async function searchInternational(query, reportProgress, deadlineOverride) {
@@ -1564,18 +1744,19 @@ async function search(query, onProgress) {
         ? searchFlexible(query, publish)
         : (query.scope === 'international'
             ? searchInternational(query, publish)
-            : searchFresh(query).then(results => ({ results }))
+            : searchFresh(query)
           ).then(response => ({ ...response, results: annotateDeals(response.results || []) }));
     job.task = load.then(response => {
-      const hasBudget = Number(query.maxBudget) > 0 && mode === 'fixed';
-      const finalResponse = hasBudget
-        ? { ...response, results: annotateDeals((response.results || []).filter(item => item.totalPrice <= Number(query.maxBudget)).map((item, idx) => ({ ...item, rank: idx + 1 }))) }
-        : response;
-      if (!finalResponse.coverage || (finalResponse.results.length && finalResponse.coverage.completed === finalResponse.coverage.planned)) {
-        searchCache.set(key, { response: finalResponse, expiresAt: Date.now() + 30 * 60 * 1000 });
+      const { incomplete, ...rest } = response;
+      const isComplete = !incomplete &&
+        (!rest.coverage || rest.coverage.completed === rest.coverage.planned);
+      const publicResponse = !isComplete && !rest.coverage ? { ...rest, incomplete: true } : rest;
+      const hasResults = Array.isArray(publicResponse.results) && publicResponse.results.length > 0;
+      if (hasResults && isComplete) {
+        searchCache.set(key, { response: publicResponse, expiresAt: Date.now() + 30 * 60 * 1000 });
         if (searchCache.size > 16) searchCache.delete(searchCache.keys().next().value);
       }
-      return finalResponse;
+      return publicResponse;
     });
     searchInflight.set(key, job);
     job.task.finally(() => searchInflight.delete(key)).catch(() => undefined);
@@ -1750,8 +1931,46 @@ function rawWeekdaysSpanned(item) {
   return weekdaysSpanned(item?.date, item?.backArrivalDate || item?.backDate || item?.outArrivalDate || item?.date);
 }
 
+function resolveWeatherForTrip(weatherEntry, depDate, backDate) {
+  if (!weatherEntry) return null;
+  if (weatherEntry.daily && typeof weatherEntry.daily === 'object') {
+    if (!depDate) return weatherEntry;
+    if (!weatherEntry.daily[depDate]) return null;
+    const endTarget = backDate && backDate >= depDate ? backDate : depDate;
+    const matched = [];
+    let current = depDate;
+    let lastMatchedDate = depDate;
+    for (let i = 0; i < 31; i++) {
+      const dayWeather = weatherEntry.daily[current];
+      if (dayWeather) {
+        matched.push(dayWeather);
+        lastMatchedDate = current;
+      }
+      if (current >= endTarget) break;
+      current = addDaysIso(current, 1);
+    }
+    if (!matched.length) return null;
+    const mins = matched.map(day => Number(day.min)).filter(Number.isFinite);
+    const maxs = matched.map(day => Number(day.max)).filter(Number.isFinite);
+    if (!mins.length || !maxs.length) return null;
+    const rains = matched.map(day => (day.rain === null || day.rain === undefined || day.rain === '' ? NaN : Number(day.rain))).filter(Number.isFinite);
+    return {
+      code: Number(weatherEntry.daily[depDate].code ?? -1),
+      min: Math.round(Math.min(...mins)),
+      max: Math.round(Math.max(...maxs)),
+      rain: rains.length ? Math.round(Math.max(...rains)) : null,
+      startDate: depDate,
+      endDate: lastMatchedDate
+    };
+  }
+  if (weatherEntry.startDate && weatherEntry.endDate && depDate) {
+    if (depDate < weatherEntry.startDate || depDate > weatherEntry.endDate) return null;
+  }
+  return weatherEntry;
+}
+
 function compactAiCandidate(item, weatherByCode) {
-  const weather = weatherByCode?.[item.code];
+  const weather = resolveWeatherForTrip(weatherByCode?.[item.code], item.date, item.backDate);
   let weatherSummary;
   if (weather) {
     const sky = weatherLabel(weather.code) || undefined;
@@ -2117,20 +2336,46 @@ function validateAdviceNumbers(text, item, candidates) {
   const sourceText = String(text || '');
   if (!sourceText.trim()) return true;
   const itemPrice = numericCandidatePrice(item);
-  const allowedPrices = [item?.totalPrice, item?.perPerson, item?.fare, item?.fees]
-    .map(v => (v === null || v === undefined || v === '' ? null : Number(v)))
-    .filter(v => v !== null && Number.isFinite(v));
+  const numOrNull = v => (v === null || v === undefined || v === '' ? null : Number(v));
+  const toFinite = list => list.map(numOrNull).filter(v => v !== null && Number.isFinite(v));
+  const totalPrices = toFinite([item?.totalPrice]);
+  const perPersonPrices = toFinite([item?.perPerson]);
+  const componentPrices = toFinite([item?.fare, item?.fees]);
+  const comparisonPrices = [];
   for (const other of candidates || []) {
     const otherPrice = numericCandidatePrice(other);
     if (otherPrice === null) continue;
-    allowedPrices.push(otherPrice);
-    if (itemPrice !== null) allowedPrices.push(Math.abs(itemPrice - otherPrice));
+    comparisonPrices.push(otherPrice);
+    if (itemPrice !== null) comparisonPrices.push(Math.abs(itemPrice - otherPrice));
   }
   for (const pattern of [/[¥￥]\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)/g, /(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*元/g]) {
     let match;
     while ((match = pattern.exec(sourceText)) !== null) {
       const num = Number(match[1].replace(/,/g, ''));
-      if (!allowedPrices.some(a => Math.abs(num - a) <= Math.max(2, 0.01 * a))) return false;
+      const before = sourceText.slice(0, match.index);
+      const clauseStart = Math.max(
+        before.lastIndexOf(','), before.lastIndexOf('，'), before.lastIndexOf('。'),
+        before.lastIndexOf(';'), before.lastIndexOf('；'), before.lastIndexOf('、'),
+        before.lastIndexOf('('), before.lastIndexOf('（'), before.lastIndexOf(')'), before.lastIndexOf('）'),
+        before.lastIndexOf('\n')
+      );
+      const prefix = before.slice(clauseStart + 1);
+      const comparisonPrefix = prefix.replace(/性价比/g, '');
+      const isComparison = /(?:比|较|贵|省|多花|少花|多出|少出|差价|高出|低于|高于|低了|高了|便宜了|另加|加价)/.test(comparisonPrefix);
+      const isExplicitTotal = /(?:总价|合计|共需|总共|总计|全员)/.test(prefix);
+      const isPerPerson = /(?:人均|每人|单人|每位|每张|单张)/.test(prefix);
+      const isComponent = !isExplicitTotal && /(?:票面|票价|裸票|不含税|税费|机建|基建|燃油|附加费|其他费用)/.test(prefix);
+      const pool = [];
+      if (isPerPerson && !isExplicitTotal && perPersonPrices.length) {
+        pool.push(...perPersonPrices);
+      } else {
+        pool.push(...totalPrices);
+        if (isPerPerson) pool.push(...perPersonPrices);
+      }
+      if (isComponent) pool.push(...componentPrices);
+      if (isComparison) pool.push(...comparisonPrices);
+      if (!pool.length) pool.push(...totalPrices, ...perPersonPrices, ...componentPrices, ...comparisonPrices);
+      if (!pool.some(a => Math.abs(num - a) <= Math.max(2, 0.01 * a))) return false;
     }
   }
 
@@ -2366,12 +2611,14 @@ function makeResult(outbound, inbound, query, quote) {
   const flightMinutes = outbound.flightMinutes + (inbound?.flightMinutes || 0);
   const journeyMinutes = outbound.elapsedMinutes + (inbound?.elapsedMinutes || 0);
   const transferWaitMinutes = outbound.layoverMinutes + (inbound?.layoverMinutes || 0);
+  const backJumpUrl = quote ? quote.backJumpUrl : (inbound?.jumpUrl || '');
   return {
     id, city: outbound.city, code: outbound.code, domestic: isDomesticDestination(outbound),
     feesPending, ...(quote ? {
-      providerQuote: true, separateTickets: Boolean(quote.separateTickets), backJumpUrl: quote.backJumpUrl,
+      providerQuote: true, separateTickets: Boolean(quote.separateTickets),
       outSegments: segmentDetails(outbound), backSegments: segmentDetails(inbound)
     } : {}),
+    ...(backJumpUrl ? { backJumpUrl } : {}),
     date: outbound.date, outArrivalDate: outbound.arrivalDate, backDate: inbound?.date, backArrivalDate: inbound?.arrivalDate,
     outDepartureAirport: outbound.departureAirport, outArrivalAirport: outbound.arrivalAirport,
     backDepartureAirport: inbound?.departureAirport, backArrivalAirport: inbound?.arrivalAirport,
@@ -2491,7 +2738,10 @@ function requestAllowed(request) {
   } catch { return false; }
 }
 
-function createServer(listenHost) { return http.createServer(async (request, response) => {
+function createServer(listenHost, options = {}) {
+  const userStatePath = options.userStatePath ? path.resolve(options.userStatePath) : defaultUserStatePath;
+  const userStateMaxBytes = Number.isFinite(options.userStateMaxBytes) && options.userStateMaxBytes > 0 ? options.userStateMaxBytes : USER_STATE_MAX_BYTES;
+  return http.createServer(async (request, response) => {
   if (['127.0.0.1', 'localhost', '::1'].includes(listenHost)) {
     const port = request.socket.localPort;
     if (![listenHost, 'localhost', '127.0.0.1', '[::1]'].some(host => request.headers.host === `${host}:${port}`)) {
@@ -2563,6 +2813,38 @@ function createServer(listenHost) { return http.createServer(async (request, res
       catch (error) { return send(response, 400, { error: error.message }); }
     }); return;
   }
+  if (request.url === '/api/user-state' && request.method === 'GET') {
+    try { return send(response, 200, readUserState(userStatePath)); }
+    catch (error) { return send(response, 500, { error: error.message }); }
+  }
+  if (request.url === '/api/user-state' && request.method === 'POST') {
+    const chunks = [];
+    let totalBytes = 0;
+    let tooLarge = false;
+    request.on('data', chunk => {
+      if (tooLarge) return;
+      totalBytes += chunk.length;
+      if (totalBytes > userStateMaxBytes) {
+        tooLarge = true;
+        send(response, 413, { error: '用户记录数据过大' });
+        return;
+      }
+      chunks.push(chunk);
+    });
+    request.on('end', () => {
+      if (tooLarge || response.writableEnded) return;
+      try {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return send(response, 400, { error: '无效的用户状态格式' });
+        }
+        return send(response, 200, writeUserState(userStatePath, parsed));
+      } catch (error) {
+        return send(response, 400, { error: error.message });
+      }
+    });
+    return;
+  }
   if (request.url === '/api/flyai/install' && request.method === 'POST') {
     try {
       await installFlyaiCli();
@@ -2571,7 +2853,7 @@ function createServer(listenHost) { return http.createServer(async (request, res
   }
   if (request.url === '/api/models' && request.method === 'GET') {
     try { return send(response, 200, { models: await listModels(), configured: effective('MODEL_NAME') }); }
-    catch (error) { return send(response, 502, { error: error.message, models: [] }); }
+    catch (error) { return send(response, 502, { error: redactError(error), models: [] }); }
   }
   if (request.url === '/api/models' && request.method === 'POST') {
     let body = ''; request.on('data', chunk => body += chunk); request.on('end', async () => {
@@ -2662,7 +2944,7 @@ function startServer(options = {}) {
   const host = options.host || defaultHost;
   const port = Number.isFinite(options.port) ? options.port : defaultPort;
   flyaiRunner = typeof options.flyaiRunner === 'function' ? options.flyaiRunner : null;
-  const server = createServer(host);
+  const server = createServer(host, { userStatePath: options.userStatePath, userStateMaxBytes: options.userStateMaxBytes });
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, host, () => {
@@ -2682,4 +2964,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { startServer, estimatedSegmentFeeForDistance, parseMaskedHotelPrice, annotateDeals, upcomingWeekends, isOpenCodeUrl, enrichAiCandidates, ruleBasedAdvice, normalizeAiAdvice, selectAiCandidates, anchorAdvice };
+module.exports = { startServer, estimatedSegmentFeeForDistance, parseMaskedHotelPrice, annotateDeals, upcomingWeekends, isOpenCodeUrl, enrichAiCandidates, ruleBasedAdvice, normalizeAiAdvice, selectAiCandidates, anchorAdvice, isChronologicallyValidRoundTrip, sliceDateRange, isDomesticDestination, resolveWeatherForTrip };

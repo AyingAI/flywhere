@@ -926,7 +926,7 @@
       { value:'带家人轻松直飞少折腾', label:'带家人轻松点' }
     ];
     let aiAdvice=null,aiAdviceExpanded=false,aiAdviceLoading=false,aiAdviceError='';
-    let aiFocus='',aiDraftCustomFocus='',aiLoadingFocus='',aiLoadingLabel='',aiLoadingCount=0;
+    let aiFocus='',aiDraftCustomFocus='',aiLoadingFocus='',aiLoadingLabel='',aiLoadingCount=0,aiRetryFocus=null;
     let aiAdviceController=null,aiRequestSeq=0;
     function aiFocusLabel(value){
       const match=AI_FOCUS_PRESETS.find(item=>item.value===value);
@@ -951,6 +951,12 @@
       }
       button.setAttribute('aria-expanded',String(Boolean(aiAdviceExpanded&&(aiAdvice||aiAdviceLoading||aiAdviceError))));
     }
+    // 历史记录和城市对比也使用同一提示栏，只清理仍在显示的 AI 提示。
+    let lastAiAdviceNote='';
+    function setAiAdviceNote(message){
+      lastAiAdviceNote=message;
+      $('aiNote').textContent=message;
+    }
     function resetAiAdviceState(){
       aiRequestSeq++;
       const controller=aiAdviceController;
@@ -963,13 +969,17 @@
       aiLoadingFocus='';
       aiLoadingLabel='';
       aiLoadingCount=0;
+      aiRetryFocus=null;
+      const note=$('aiNote');
+      if(lastAiAdviceNote&&note.textContent===lastAiAdviceNote) note.textContent='';
+      lastAiAdviceNote='';
       syncAiRankButton();
     }
-    let currentView='map',comparisonMode='destination',mapChart=null,mapSelectedCode='',mapHoveredCode='',openedDestinationCode='',openedDateFilter='';
+    let currentView='map',comparisonMode='destination',mapChart=null,mapSelectedCode='',mapHoveredCode='',openedDestinationCode='',openedDateFilter='',openedFocusId='';
     let settingsState=null,editingAiMode='api',selectedCli='codex',clearAiKey=false,clearFlyaiKey=false,historyRestoredAt='',weatherByCode={},weatherRequestId=0,originLocation=null;
-    let searchDeckExpanded=true,selectedDateFilter='',pinnedCodes=[];
+    let searchDeckExpanded=true,selectedDateFilter='',pinnedItems=[];
     let vibeFilters={unvisited:false,sunny:false,short:false,direct:false,deal:false};
-    let scope='domestic',searchCoverage=null;
+    let scope='domestic',searchCoverage=null,searchIncomplete=false;
     const hotelCacheByKey=new Map();
     const timeFields=['outTimeStart','outTimeEnd','backTimeStart','backTimeEnd'];
     const scopeDrafts={
@@ -986,8 +996,43 @@
     ));
     const internationalCity=item=>internationalCityByCode.get(item.code)||internationalCityByCode.get(item.outArrivalAirport?.code);
     let activeSearch=null,activeSearchSavedAt='';
-    const HISTORY_KEY='flymap.query-history.v1',HISTORY_LIMIT=12,ORIGIN_KEY='flymap.last-origin.v1',PASSENGERS_KEY='flymap.last-passengers.v1',SCOPE_KEY='flymap.last-scope.v1';
+    const HISTORY_KEY='flymap.query-history.v1',HISTORY_LIMIT=12,USER_HISTORY_MAX_BYTES=6*1024*1024,ORIGIN_KEY='flymap.last-origin.v1',PASSENGERS_KEY='flymap.last-passengers.v1',SCOPE_KEY='flymap.last-scope.v1';
     const VISITED_KEY='flymap.visited-destinations.v1';
+    let historyCache=null,historyDirty=false,visitedDirty=false,userStateWriteQueue=Promise.resolve();
+    const userPrefsDirty={origin:false,passengers:false,scope:false};
+    function utf8ByteLength(text){
+      return typeof TextEncoder!=='undefined'?new TextEncoder().encode(text).length:text.length*2;
+    }
+    function trimHistoryToBudget(records){
+      const fits=list=>utf8ByteLength(JSON.stringify({history:list}))<=USER_HISTORY_MAX_BYTES;
+      let list=(Array.isArray(records)?records:[]).filter(record=>record&&fits([record])).slice(0,HISTORY_LIMIT);
+      while(list.length>1&&!fits(list)){
+        list=list.slice(0,-1);
+      }
+      return list;
+    }
+    function persistUserState(patch,{onError}={}){
+      if(location.protocol==='file:') return Promise.resolve();
+      const body=JSON.stringify(patch);
+      const options={method:'POST',headers:{'Content-Type':'application/json'},body};
+      if(utf8ByteLength(body)<60000) options.keepalive=true;
+      userStateWriteQueue=userStateWriteQueue
+        .then(async()=>{
+          const response=await fetch('/api/user-state',options);
+          if(!response.ok){
+            let message=`HTTP ${response.status}`;
+            try{
+              const data=await response.json();
+              if(data?.error) message=data.error;
+            }catch{}
+            onError?.(response.status,message);
+          }
+        })
+        .catch(error=>{
+          onError?.(0,error?.message||'网络请求失败');
+        });
+      return userStateWriteQueue;
+    }
     const airportCoords={CAN:[113.3,23.39],SZX:[113.81,22.64],ZUH:[113.38,22.01],FUO:[113.07,23.08],HKG:[113.92,22.31],MFM:[113.59,22.15],BJS:[116.4,39.9],PEK:[116.6,40.08],PKX:[116.41,39.51],SHA:[121.34,31.2],PVG:[121.8,31.14],HAK:[110.46,19.94],KMG:[102.93,25.1],CTU:[103.95,30.58],TFU:[104.44,30.31],XMN:[118.13,24.54],XIY:[108.75,34.45],CSX:[113.22,28.19],SYX:[109.41,18.3],CKG:[106.64,29.72],WUH:[114.21,30.78],HGH:[120.43,30.23],NKG:[118.86,31.74],TAO:[120.37,36.27],DLC:[121.54,38.97],TSN:[117.35,39.12],CGO:[113.84,34.52],FOC:[119.66,25.93],NNG:[108.17,22.61],KWE:[106.8,26.54],LJG:[100.25,26.68],URC:[87.47,43.91],KHG:[76.02,39.54],HRB:[126.25,45.62],SHE:[123.48,41.64],TNA:[117.22,36.86],WNZ:[120.85,27.91],KHN:[115.9,28.86],HFE:[117.3,31.78],SJW:[114.7,38.28],LHW:[103.62,36.51],XNN:[101.45,36.53],HET:[111.82,40.85],INC:[106.39,38.32],LXA:[90.91,29.3],YTY:[119.72,32.56],JJN:[118.6,24.81],ACX:[104.96,25.09],YBP:[104.53,28.86],PZI:[101.8,26.54],LYG:[119.18,34.62]};
     const cityCoords={喀什:airportCoords.KHG,北京:airportCoords.BJS,广州:airportCoords.CAN,上海:[121.47,31.23],成都:[104.07,30.67],深圳:airportCoords.SZX,连云港:airportCoords.LYG};
     const destinationCoordinates=item=>airportCoords[item.code]||cityCoords[item.city]||null;
@@ -1008,10 +1053,14 @@
     function resolveOrigin(value){
       const input=String(value||'').trim();
       const needle=input.toLowerCase();
-      return originOptions.find(item=>item.value.toLowerCase()===needle || item.legacyValue?.toLowerCase()===needle)
+      const matched=originOptions.find(item=>item.value.toLowerCase()===needle || item.legacyValue?.toLowerCase()===needle)
         || originOptions.find(item=>item.code && [item.code.toLowerCase(),item.airport,item.city+item.airport].includes(needle))
         || originOptions.find(item=>!item.code && item.city===input)
-        || {value:input,city:input,code:'',airport:''};
+        || originOptions.find(item=>item.city===input);
+      if(matched) return matched;
+      const stripped=input.replace(/\s*·\s*全部机场$/,'').trim();
+      if(stripped&&stripped!==input) return resolveOrigin(stripped);
+      return {value:input,city:input,code:'',airport:''};
     }
 
     function positionRouteMenu(menu){
@@ -1062,7 +1111,9 @@
       }
       function chooseOrigin(value){
         origin.value=resolveOrigin(value).value;
+        userPrefsDirty.origin=true;
         try { localStorage.setItem(ORIGIN_KEY,origin.value); } catch {}
+        persistUserState({origin:origin.value});
         updateSummary();
         closeOrigin();
       }
@@ -1358,7 +1409,9 @@
     }
     document.querySelectorAll('button[data-scope]').forEach(button=>button.addEventListener('click',()=>{
       setScope(button.dataset.scope);
+      userPrefsDirty.scope=true;
       try { localStorage.setItem(SCOPE_KEY,scope); } catch {}
+      persistUserState({scope});
     }));
 
     function syncBudgetPresets(){
@@ -1411,15 +1464,54 @@
     $('maxBudget').addEventListener('input',()=>{
       syncBudgetPresets();
       if(hasSearched&&!searchLoading&&!searchError&&liveResults.length){
-        render();
+        resetAiAdviceState();
+        refreshFilteredResults();
       }
       if(activeSearch&&!searchLoading) renderDraftChanged();
     });
     $('outDate').addEventListener('change',()=>{ syncReturnDate(); updateSummary(); });
     $('backDate').addEventListener('change',()=>{ syncReturnDate(); updateSummary(); });
 
-    function historyRecords(){ try { const saved=JSON.parse(localStorage.getItem(HISTORY_KEY)||'[]'); return Array.isArray(saved)?saved.filter(record=>record&&record.id&&record.query&&Array.isArray(record.results)):[]; } catch { return []; } }
-    function saveHistoryRecords(records){ try { localStorage.setItem(HISTORY_KEY,JSON.stringify(records.slice(0,HISTORY_LIMIT))); return true; } catch { return false; } }
+    function historyRecords(){
+      if(Array.isArray(historyCache)) return historyCache;
+      try {
+        const saved=JSON.parse(localStorage.getItem(HISTORY_KEY)||'[]');
+        historyCache=Array.isArray(saved)?saved.filter(record=>record&&record.id&&record.query&&Array.isArray(record.results)).slice(0,HISTORY_LIMIT):[];
+      } catch {
+        historyCache=[];
+      }
+      return historyCache;
+    }
+    function saveHistoryRecords(records,{sync=true}={}){
+      if(sync&&Array.isArray(records)&&records.length&&utf8ByteLength(JSON.stringify({history:[records[0]]}))>USER_HISTORY_MAX_BYTES){
+        $('aiNote').textContent='单条查询记录过大，已保留原有历史记录，本次未保存';
+        return false;
+      }
+      const previous=Array.isArray(historyCache)?historyCache.slice():null;
+      const trimmed=trimHistoryToBudget(records);
+      historyCache=trimmed;
+      if(sync) historyDirty=true;
+      let localOk=true;
+      try { localStorage.setItem(HISTORY_KEY,JSON.stringify(trimmed)); }
+      catch { localOk=false; }
+      if(sync){
+        persistUserState({history:trimmed},{
+          onError:(status,message)=>{
+            if(status===413&&previous&&historyCache===trimmed){
+              historyCache=previous;
+              try { localStorage.setItem(HISTORY_KEY,JSON.stringify(previous)); } catch {}
+              renderHistory();
+              $('aiNote').textContent='单条查询记录过大，未能保存到本机，已保留原有历史记录';
+              return;
+            }
+            $('aiNote').textContent=status===413
+              ?'单条查询记录过大，未能保存到本机，重启后可能丢失'
+              :`保存查询记录失败：${message}`;
+          }
+        });
+      }
+      return sync&&location.protocol!=='file:'?true:localOk;
+    }
     function historyQuery(){
       const origin=resolveOrigin($('origin').value);
       return {
@@ -1508,11 +1600,11 @@
       }
       const record={
         id:String(Date.parse(activeSearchSavedAt)),signature,savedAt:activeSearchSavedAt,query,ui,
-        results:liveResults,dateSummary:liveDateSummary,aiAdvice,weather:weatherByCode,coordinates,coverage:searchCoverage,
+        results:liveResults,dateSummary:liveDateSummary,aiAdvice,weather:weatherByCode,coordinates,coverage:searchCoverage,incomplete:searchIncomplete,
         originLocation:originLocation?.city===resolveOrigin(query.originValue).city?originLocation:null
       };
       const existing=historyRecords().filter(item=>item.signature!==signature&&item.id!==record.id);
-      if(!saveHistoryRecords([record,...existing])) $('aiNote').textContent='本地记录空间不足，未能保存这次查询';
+      if(!saveHistoryRecords([record,...existing])&&!$('aiNote').textContent) $('aiNote').textContent='本地记录空间不足，未能保存这次查询';
       renderHistory();
     }
     function optionExists(select,value){ return [...select.options].some(option=>option.value===value); }
@@ -1563,7 +1655,9 @@
       liveResults=record.results;
       liveDateSummary=Array.isArray(record.dateSummary)?record.dateSummary:[];
       selectedDateFilter='';
+      pinnedItems=[];
       searchCoverage=record.coverage||null;
+      searchIncomplete=Boolean(record.incomplete);
       weatherByCode=record.weather||{};
       originLocation=record.originLocation||null;
       for(const [code,coordinate] of Object.entries({...weatherByCode,...record.coordinates})){
@@ -1587,16 +1681,71 @@
       setView(ui.view||(hasInternationalResults()?'list':'map'));
       $('explore').scrollIntoView({block:'start'});
     }
-    function restoreHistoryWithAdvice(record){ resetAiAdviceState(); restoreHistory(record); aiAdvice=record.aiAdvice||null; render(); }
+    function restoreHistoryWithAdvice(record){
+      resetAiAdviceState();
+      restoreHistory(record);
+      const visibleIds=new Set(filteredResults().map(resultId));
+      const candidateAdvice=record.aiAdvice;
+      aiAdvice=Array.isArray(candidateAdvice?.advice)&&candidateAdvice.advice.length&&candidateAdvice.advice.every(entry=>visibleIds.has(entry.id))
+        ? candidateAdvice
+        : null;
+      render();
+    }
 
     function readVisitedCodes(){ try { const saved=JSON.parse(localStorage.getItem(VISITED_KEY)||'[]'); return new Set(Array.isArray(saved)?saved:[]); } catch { return new Set(); } }
     let visitedCodes=readVisitedCodes();
     function isVisited(code){ return visitedCodes.has(code); }
-    function toggleVisited(code){ if(!code)return; if(visitedCodes.has(code))visitedCodes.delete(code); else visitedCodes.add(code); try { localStorage.setItem(VISITED_KEY,JSON.stringify([...visitedCodes])); } catch {} render(); }
+    function toggleVisited(code){
+      if(!code)return;
+      visitedDirty=true;
+      if(visitedCodes.has(code))visitedCodes.delete(code);
+      else visitedCodes.add(code);
+      const list=[...visitedCodes];
+      try { localStorage.setItem(VISITED_KEY,JSON.stringify(list)); } catch {}
+      persistUserState({visited:list});
+      if(vibeFilters.unvisited){
+        resetAiAdviceState();
+        refreshFilteredResults();
+      } else {
+        render();
+      }
+    }
+    function addDaysIso(iso,days){ const [y,m,d]=String(iso).split('-').map(Number); return new Date(Date.UTC(y,m-1,d+days)).toISOString().slice(0,10); }
+    function resolveWeatherForTrip(weatherEntry,depDate,backDate){
+      if(!weatherEntry) return null;
+      if(weatherEntry.daily&&typeof weatherEntry.daily==='object'){
+        if(!depDate) return weatherEntry;
+        if(!weatherEntry.daily[depDate]) return null;
+        const endTarget=backDate&&backDate>=depDate?backDate:depDate;
+        const matched=[];
+        let current=depDate,lastMatchedDate=depDate;
+        for(let i=0;i<31;i++){
+          const dayWeather=weatherEntry.daily[current];
+          if(dayWeather){ matched.push(dayWeather); lastMatchedDate=current; }
+          if(current>=endTarget) break;
+          current=addDaysIso(current,1);
+        }
+        if(!matched.length) return null;
+        const mins=matched.map(day=>Number(day.min)).filter(Number.isFinite);
+        const maxs=matched.map(day=>Number(day.max)).filter(Number.isFinite);
+        if(!mins.length||!maxs.length) return null;
+        const rains=matched.map(day=>(day.rain===null||day.rain===undefined||day.rain===''?NaN:Number(day.rain))).filter(Number.isFinite);
+        return {code:Number(weatherEntry.daily[depDate].code??-1),min:Math.round(Math.min(...mins)),max:Math.round(Math.max(...maxs)),rain:rains.length?Math.round(Math.max(...rains)):null,startDate:depDate,endDate:lastMatchedDate};
+      }
+      if(weatherEntry.startDate&&weatherEntry.endDate&&depDate){
+        if(depDate<weatherEntry.startDate||depDate>weatherEntry.endDate) return null;
+      }
+      return weatherEntry;
+    }
+    function weatherForItem(itemOrCode){
+      if(!itemOrCode) return null;
+      if(typeof itemOrCode==='string') return weatherByCode[itemOrCode]||null;
+      return resolveWeatherForTrip(weatherByCode[itemOrCode.code],itemOrCode.date,itemOrCode.backDate);
+    }
     function weatherLabel(code){ if(code===0)return'晴'; if(code===1)return'晴间多云'; if(code===2)return'多云'; if(code===3)return'阴'; if(code===45||code===48)return'有雾'; if(code>=51&&code<=57)return'毛毛雨'; if(code>=61&&code<=67)return'有雨'; if(code>=71&&code<=77)return'有雪'; if(code>=80&&code<=82)return'阵雨'; if(code>=85&&code<=86)return'阵雪'; if(code>=95)return'雷雨'; return'天气变化'; }
-    function isSunnyWeather(code){ const w=weatherByCode[code]; return Boolean(w&&[0,1,2].includes(Number(w.code))); }
-    function weatherText(code){ const weather=weatherByCode[code]; if(!weather)return''; return `${weatherLabel(weather.code)} · ${weather.min}–${weather.max}°C${Number.isFinite(weather.rain)?` · 降水 ${weather.rain}%`:''}`; }
-    function mapLabelWeatherText(code){ const weather=weatherByCode[code]; return weather?`${weatherLabel(weather.code)} · ${weather.min}–${weather.max}°C`:''; }
+    function isSunnyWeather(itemOrCode){ const w=weatherForItem(itemOrCode); return Boolean(w&&[0,1,2].includes(Number(w.code))); }
+    function weatherText(itemOrCode){ const weather=weatherForItem(itemOrCode); if(!weather)return''; return `${weatherLabel(weather.code)} · ${weather.min}–${weather.max}°C${Number.isFinite(weather.rain)?` · 降水 ${weather.rain}%`:''}`; }
+    function mapLabelWeatherText(itemOrCode){ const weather=weatherForItem(itemOrCode); return weather?`${weatherLabel(weather.code)} · ${weather.min}–${weather.max}°C`:''; }
 
     function syncVibePills(){
       document.querySelectorAll('[data-vibe]').forEach(btn=>{
@@ -1644,7 +1793,7 @@
         (!vibeFilters.direct||Boolean(item.direct))&&
         (!vibeFilters.short||Number(item.duration||0)<=3)&&
         (!vibeFilters.unvisited||!isVisited(item.code))&&
-        (!vibeFilters.sunny||isSunnyWeather(item.code))&&
+        (!vibeFilters.sunny||isSunnyWeather(item))&&
         (!vibeFilters.deal||['steal','great'].includes(item.deal?.level))&&
         (!sameAirport||usesSameHomeAirport(item));
     }
@@ -1761,6 +1910,9 @@
         if(selectedDateFilter){ selectedDateFilter=''; }
         return summary;
       }
+      if(selectedDateFilter&&!summary.some(entry=>entry.key===selectedDateFilter)){
+        selectedDateFilter='';
+      }
       const minP=Math.min(...summary.map(d=>d.minPrice));
       const totalCities=new Set(baseRows.map(r=>r.code)).size;
       radar.hidden=false;
@@ -1788,8 +1940,11 @@
       const btn=event.target.closest('[data-date-filter]');
       if(!btn) return;
       const next=btn.dataset.dateFilter;
-      selectedDateFilter=!next?'':(selectedDateFilter===next?'':next);
-      render();
+      const target=!next?'':(selectedDateFilter===next?'':next);
+      if(target===selectedDateFilter) return;
+      selectedDateFilter=target;
+      resetAiAdviceState();
+      refreshFilteredResults();
     });
 
     function renderMatrixView(baseRows,dateSummary){
@@ -1814,14 +1969,14 @@
           const cell=city.cells.get(d.key);
           if(!cell) return '<td class="matrix-empty">—</td>';
           const tier=cell.deal?.level==='steal'?'is-steal':cell.deal?.level==='great'?'is-great':'';
-          return `<td><button type="button" class="matrix-cell-btn ${tier}" data-matrix-code="${esc(city.code)}" data-matrix-date="${esc(d.key)}"><span class="matrix-cell-price">¥${Number(cell.totalPrice).toLocaleString()}</span><span class="matrix-cell-meta">${cell.direct?'直飞':'中转'} · ${esc(cell.outboundAirline||cell.airline)}${cell.deal?.label&&['steal','great'].includes(cell.deal.level)?` · ${esc(cell.deal.label)}`:''}</span></button></td>`;
+          return `<td><button type="button" class="matrix-cell-btn ${tier}" data-matrix-code="${esc(city.code)}" data-matrix-date="${esc(d.key)}" data-matrix-id="${esc(resultId(cell))}"><span class="matrix-cell-price">¥${Number(cell.totalPrice).toLocaleString()}</span><span class="matrix-cell-meta">${cell.direct?'直飞':'中转'} · ${esc(cell.outboundAirline||cell.airline)}${cell.deal?.label&&['steal','great'].includes(cell.deal.level)?` · ${esc(cell.deal.label)}`:''}</span></button></td>`;
         }).join('')}</tr>`
       ).join('')}</tbody></table>`;
     }
     $('matrixView').addEventListener('click',event=>{
       const btn=event.target.closest('[data-matrix-code]');
       if(!btn) return;
-      openDestinationOptions(btn.dataset.matrixCode,btn.dataset.matrixDate);
+      openDestinationOptions(btn.dataset.matrixCode,btn.dataset.matrixDate,btn.dataset.matrixId||'');
     });
 
     function renderBoardingStrip(){
@@ -1844,7 +1999,7 @@
 
     function renderAiAdvice(){
       syncAiRankButton();
-      const panel=$('aiAdvicePanel'),items=Array.isArray(aiAdvice?.advice)?aiAdvice.advice:[],resultsById=new Map(liveResults.map(item=>[resultId(item),item]));
+      const panel=$('aiAdvicePanel'),items=Array.isArray(aiAdvice?.advice)?aiAdvice.advice:[],resultsById=new Map(filteredResults().map(item=>[resultId(item),item]));
       const resolved=items.map((advice,index)=>({advice,item:resultsById.get(advice.id),index})).filter(entry=>entry.item).slice(0,3);
       panel.classList.remove('map-float');
       if(!resolved.length&&!aiAdviceLoading&&!aiAdviceError){
@@ -1878,7 +2033,7 @@
         ? `<div class="ai-error-banner" role="alert"><span>AI 暂不可用：${esc(aiAdviceError)}</span><div class="ai-error-actions"><button class="ai-error-btn" type="button" data-ai-advice-retry>重试</button><button class="ai-error-btn" type="button" data-ai-open-settings>检查设置</button></div></div>`
         : '';
       const gridContent=resolved.length
-        ? `<div class="ai-advice-grid ${aiAdviceLoading?'is-stale':''}" aria-busy="${aiAdviceLoading?'true':'false'}">${resolved.map(({advice,item,index})=>`<button type="button" class="ai-advice-item" ${aiAdviceLoading?'disabled':''} data-advice-code="${esc(item.code)}" data-advice-date="${esc(item.date)}|${esc(item.backDate||'')}">
+        ? `<div class="ai-advice-grid ${aiAdviceLoading?'is-stale':''}" aria-busy="${aiAdviceLoading?'true':'false'}">${resolved.map(({advice,item,index})=>`<button type="button" class="ai-advice-item" ${aiAdviceLoading?'disabled':''} data-advice-code="${esc(item.code)}" data-advice-date="${esc(item.date)}|${esc(item.backDate||'')}" data-advice-id="${esc(resultId(item))}">
           <span class="ai-advice-label">${esc(advice.label||['优先考虑','最省钱','少折腾'][index]||'建议')}${advice.source==='rule'?'<span class="ai-advice-source">规则推荐</span>':''}</span>
           <div class="ai-advice-route"><strong>${esc(item.city)} · ${shortDate(item.date)}</strong><b>¥${Number(item.totalPrice||0).toLocaleString()}</b></div>
           <span class="ai-advice-trip">${esc(timingText(item))}</span>
@@ -1893,6 +2048,20 @@
         }).join('')}<span class="ai-focus-custom"><input type="text" class="ai-focus-input" id="aiFocusInput" placeholder="补充一句话偏好，如：想吃辣" value="${esc(aiDraftCustomFocus)}" ${aiAdviceLoading?'disabled':''}><button type="button" class="ai-focus-apply" id="aiFocusApply" ${applyDisabled?'disabled':''}>应用偏好</button></span></div>${loadingBanner}${errorBanner}${gridContent}`;
     }
 
+    function syncViewVisibility(){
+      if(currentView==='map'&&!canShowMap()) currentView='list';
+      if(currentView==='map') comparisonMode='destination';
+      for(const [selector,key,value] of [['[data-view]','view',currentView],['[data-comparison]','comparison',comparisonMode]]){
+        document.querySelectorAll(selector).forEach(button=>{
+          const active=button.dataset[key]===value;
+          button.classList.toggle('active',active);
+          button.setAttribute('aria-pressed',String(active));
+        });
+      }
+      $('mapView').hidden=currentView!=='map';
+      $('listView').hidden=currentView!=='list';
+      $('matrixView').hidden=currentView!=='matrix';
+    }
     function setState(name){
       $('emptyState').hidden=name!=='empty';
       $('loadingState').hidden=name!=='loading';
@@ -1918,18 +2087,25 @@
       renderDraftChanged();
       const international=hasInternationalResults();
       const exploring=isInternationalExploration();
-      const hasWeather=Object.keys(weatherByCode).length>0;
+      const activeDateRows=selectedDateFilter?liveResults.filter(item=>`${item.date}|${item.backDate||''}`===selectedDateFilter):liveResults;
+      const hasWeather=activeDateRows.some(item=>Boolean(weatherForItem(item)));
       const hasDeals=liveResults.some(item=>['steal','great'].includes(item.deal?.level));
       const sunnyBtn=document.querySelector('[data-vibe="sunny"]');
       const dealBtn=document.querySelector('[data-vibe="deal"]');
       if(sunnyBtn){ sunnyBtn.hidden=!hasWeather; if(!hasWeather&&vibeFilters.sunny){ vibeFilters.sunny=false; syncVibePills(); } }
       if(dealBtn){ dealBtn.hidden=!hasDeals; if(!hasDeals&&vibeFilters.deal){ vibeFilters.deal=false; syncVibePills(); } }
+      const prevDateFilter=selectedDateFilter;
       const baseRows=liveResults.filter(matchesFiltersWithoutDate);
       const dateSummary=renderDateRadar();
+      if(prevDateFilter&&!selectedDateFilter){
+        const refreshedWeather=liveResults.some(item=>Boolean(weatherForItem(item)));
+        if(sunnyBtn){ sunnyBtn.hidden=!refreshedWeather; if(!refreshedWeather&&vibeFilters.sunny){ vibeFilters.sunny=false; syncVibePills(); } }
+      }
       const hasMultiDates=dateSummary.length>1;
       $('matrixTab').hidden=!hasMultiDates;
       $('mapSwitch').classList.toggle('has-matrix',hasMultiDates);
-      if(currentView==='matrix'&&!hasMultiDates) currentView='map';
+      if(currentView==='matrix'&&!hasMultiDates) currentView=canShowMap()?'map':'list';
+      syncViewVisibility();
       $('mapSwitch').hidden=!canShowMap()&&!hasMultiDates;
       $('comparisonSwitch').hidden=currentView!=='list';
       $('regionFilter').hidden=!exploring;
@@ -1950,9 +2126,12 @@
       const dateScope=activeDateEntry?(activeDateEntry.backDate?`${shortDate(activeDateEntry.depDate)}–${shortDate(activeDateEntry.backDate)} 档期 · `:`${shortDate(activeDateEntry.depDate)} 档期 · `):'';
       const count=rows.length===liveResults.length?`${rows.length} 组已匹配组合`:`${rows.length}/${liveResults.length} 组符合当前筛选`;
       $('resultSubtitle').textContent=`${exploration}${dateScope}${count} · ${priceCaption()}${historyRestoredAt?` · 历史快照 ${historyTime(historyRestoredAt)}`:''}`;
-      $('coverageNote').hidden=!international;
-      $('coverageText').textContent=international?[coverageDescription(),'航班时刻均为当地时间'].filter(Boolean).join(' · '):'';
-      $('retryCoverage').hidden=!exploring||!searchCoverage||searchCoverage.completed>=searchCoverage.planned;
+      const coverageSummary=coverageDescription();
+      const hasIncompleteCoverage=Boolean(searchIncomplete||(searchCoverage&&Number.isFinite(searchCoverage.planned)&&searchCoverage.completed<searchCoverage.planned));
+      const coverageParts=[coverageSummary,international?'航班时刻均为当地时间':''].filter(Boolean);
+      $('coverageNote').hidden=!coverageParts.length;
+      $('coverageText').textContent=coverageParts.join(' · ');
+      $('retryCoverage').hidden=!hasIncompleteCoverage;
       renderCoverageDetails('resultCoverage');
       $('priceExplanation').textContent=priceText();
       renderAiAdvice();
@@ -1970,34 +2149,73 @@
       return `<div class="no-filter-results">已查到 ${liveResults.length} 组航班，当前筛选条件下没有匹配。<br><button class="retry-button" type="button" data-clear-result-filters>清除筛选查看航班</button></div>`;
     }
 
-    function isPinned(code){ return pinnedCodes.includes(code); }
-    function togglePinned(code){
+    function isPinned(code,id=''){
+      return id?pinnedItems.some(entry=>entry.code===code&&entry.id===id):pinnedItems.some(entry=>entry.code===code);
+    }
+    function togglePinned(code,id=''){
       if(!code) return;
-      if(pinnedCodes.includes(code)) pinnedCodes=pinnedCodes.filter(c=>c!==code);
-      else {
-        if(pinnedCodes.length>=3){ $('aiNote').textContent='最多同时并排对比 3 个城市'; return; }
-        pinnedCodes=[...pinnedCodes,code];
+      const liveById=new Map(liveResults.map(item=>[resultId(item),item]));
+      const filteredByCode=new Map(destinationSummaries(filteredResults()).map(item=>[item.code,item]));
+      pinnedItems=pinnedItems.filter(entry=>{
+        if(entry.id){
+          const item=liveById.get(entry.id);
+          return Boolean(item&&matchesFiltersWithoutDate(item));
+        }
+        return filteredByCode.has(entry.code);
+      });
+      const matchIndex=pinnedItems.findIndex(entry=>id?(entry.code===code&&entry.id===id):entry.code===code);
+      if(matchIndex>=0){
+        pinnedItems=pinnedItems.filter((_,index)=>index!==matchIndex);
+      } else {
+        const sameCodeIndex=pinnedItems.findIndex(entry=>entry.code===code);
+        if(sameCodeIndex>=0){
+          pinnedItems=pinnedItems.map((entry,index)=>index===sameCodeIndex?{code,id}:entry);
+        } else {
+          if(pinnedItems.length>=3){ $('aiNote').textContent='最多同时并排对比 3 个城市'; return; }
+          pinnedItems=[...pinnedItems,{code,id}];
+        }
       }
       render();
     }
+    function removePinned(code){
+      if(!code) return;
+      pinnedItems=pinnedItems.filter(entry=>entry.code!==code);
+      render();
+    }
+    function resolvePinnedItems(){
+      const filteredRows=filteredResults();
+      const filteredByCode=new Map(destinationSummaries(filteredRows).map(item=>[item.code,item]));
+      const liveById=new Map(liveResults.map(item=>[resultId(item),item]));
+      return pinnedItems.map(entry=>{
+        let base=null;
+        if(entry.id){
+          const pinnedExact=liveById.get(entry.id);
+          base=pinnedExact&&matchesFiltersWithoutDate(pinnedExact)?pinnedExact:null;
+        }else{
+          base=filteredByCode.get(entry.code)||null;
+        }
+        if(!base) return null;
+        const dateKey=`${base.date||''}|${base.backDate||''}`;
+        const matchingCount=liveResults.filter(item=>matchesFiltersWithoutDate(item)&&item.code===base.code&&`${item.date||''}|${item.backDate||''}`===dateKey).length;
+        const optionCount=matchingCount||1;
+        return {...base,optionCount};
+      }).filter(Boolean);
+    }
     function renderCompareDock(){
       const dock=$('compareDock');
-      if(!pinnedCodes.length){ dock.hidden=true; return; }
-      const summaries=new Map(destinationSummaries(liveResults).map(item=>[item.code,item]));
-      const valid=pinnedCodes.filter(code=>summaries.has(code));
+      if(!pinnedItems.length){ dock.hidden=true; return; }
+      const valid=resolvePinnedItems();
       if(!valid.length){ dock.hidden=true; return; }
+      const hasMultiDates=new Set(liveResults.map(item=>`${item.date||''}|${item.backDate||''}`)).size>1;
       dock.hidden=false;
-      $('compareDockItems').innerHTML=valid.map(code=>{
-        const item=summaries.get(code);
-        return `<span class="compare-chip"><span>${esc(item.city)} ¥${Number(item.totalPrice).toLocaleString()}</span><button type="button" data-unpin-code="${esc(code)}" aria-label="移除${esc(item.city)}">×</button></span>`;
-      }).join('');
+      $('compareDockItems').innerHTML=valid.map(item=>`<span class="compare-chip"><span>${esc(item.city)}${hasMultiDates&&item.date?` ${esc(shortDate(item.date))}`:''} ¥${Number(item.totalPrice).toLocaleString()}</span><button type="button" data-unpin-code="${esc(item.code)}" data-unpin-id="${esc(resultId(item))}" aria-label="移除${esc(item.city)}">×</button></span>`).join('');
       $('openCompare').textContent=`对比所选 (${valid.length})`;
     }
     $('compareDock').addEventListener('click',event=>{
       const unpin=event.target.closest('[data-unpin-code]');
-      if(unpin) togglePinned(unpin.dataset.unpinCode);
+      if(unpin) removePinned(unpin.dataset.unpinCode);
     });
-    $('clearCompare').addEventListener('click',()=>{ pinnedCodes=[]; render(); });
+    $('clearCompare').addEventListener('click',()=>{ pinnedItems=[]; render(); });
     $('openCompare').addEventListener('click',openCompareModal);
 
     function renderList(rows,destinations){
@@ -2008,16 +2226,16 @@
       const priceLabel=hasInternationalResults()?'全员报价':'全员总价';
       $('listLabels').innerHTML=`<span>目的地</span><span>航班与时间</span><span>${showingOptions?'时长与直飞':'推荐理由'}</span><span>${priceLabel}</span>`;
       $('resultList').innerHTML=items.length?items.map((item,index)=>{
-        const visited=isVisited(item.code),pinned=isPinned(item.code),weather=weatherText(item.code);
+        const itemId=resultId(item),visited=isVisited(item.code),pinned=isPinned(item.code,itemId),weather=weatherText(item);
         const insight=showingOptions
           ? {title:item.direct?'全程直飞':'含中转',detail:`总行程 ${hourText(item.journeyDuration)} 小时`}
           : comparisonInsight(item,priceRanks.get(item.code),lowestPrice);
         const meta=showingOptions?`第 ${index+1} 组`:`${item.airlineCount} 家航司 · ${item.optionCount} 组可选`;
-        const context=showingOptions?'':`<div class="city-context">${weather?`<span class="weather-tag">${esc(weather)}</span>`:''}<button class="visited-toggle ${visited?'active':''}" type="button" data-visited-code="${esc(item.code)}">${visited?'✓ 已去过':'标记已去过'}</button><button class="pin-toggle ${pinned?'active':''}" type="button" data-pin-code="${esc(item.code)}">${pinned?'✓ 已选对比':'+ 对比'}</button></div>`;
+        const context=showingOptions?'':`<div class="city-context">${weather?`<span class="weather-tag">${esc(weather)}</span>`:''}<button class="visited-toggle ${visited?'active':''}" type="button" data-visited-code="${esc(item.code)}">${visited?'✓ 已去过':'标记已去过'}</button><button class="pin-toggle ${pinned?'active':''}" type="button" data-pin-code="${esc(item.code)}" data-pin-id="${esc(itemId)}">${pinned?'✓ 已选对比':'+ 对比'}</button></div>`;
         const showDetails=!showingOptions||item.providerQuote;
         return `<article class="flight-card"><div class="city-cell"><span class="code-badge">${esc(item.code)}</span><div class="city-info"><strong>${esc(item.city)}</strong><small>${meta}</small>${context}</div></div>
           <div class="flight-cell">${ticketMarkup(item)}</div><div class="reason-cell"><b>${esc(insight.title)}</b><small>${esc(insight.detail)}</small></div>
-          <div class="price-cell">${priceMarkup(item)}<div class="price-actions"><button class="pass-action" type="button" data-pass-id="${esc(resultId(item))}">登机牌</button>${showDetails?`<button class="decision-action" type="button" data-options-code="${esc(item.code)}">查看航司与住宿</button>`:''}</div></div></article>`;
+          <div class="price-cell">${priceMarkup(item)}<div class="price-actions"><button class="pass-action" type="button" data-pass-id="${esc(itemId)}">登机牌</button>${showDetails?`<button class="decision-action" type="button" data-options-code="${esc(item.code)}">查看航司与住宿</button>`:''}</div></div></article>`;
       }).join(''):noFilterResults();
     }
     function mapCardRoute(item){
@@ -2031,7 +2249,7 @@
       const sortLabel=$('sort').selectedOptions[0].textContent;
       $('mapSummaryCount').textContent=`${destinations.length} 个目的地 · ${sortLabel}`;
       $('mapCards').innerHTML=destinations.length?destinations.map(item=>{
-        const weather=weatherText(item.code),visited=isVisited(item.code),pinned=isPinned(item.code),city=internationalCity(item);
+        const itemId=resultId(item),weather=weatherText(item),visited=isVisited(item.code),pinned=isPinned(item.code,itemId),city=internationalCity(item);
         const area=hasInternationalResults()?(city?.country||city?.region):'';
         const duration=`${hasInternationalResults()?'总行程':'飞行'} ${hourText(resultDuration(item))} 小时`;
         const dateNote=item.date?`${shortDate(item.date)} · `:'';
@@ -2042,13 +2260,13 @@
               <span class="map-card-price">¥${Number(item.totalPrice||0).toLocaleString()}<span class="price-caption">${priceCaption(item)}</span>${perPersonPrice(item)}${dealBadgeMarkup(item)}</span></span>
             <span class="map-card-meta"><span>${mapCardRoute(item)}</span><span>${item.direct?'直飞':'中转'} · ${duration}</span></span>
           </button>
-          <div class="map-card-context">${item.feesPending?'<small class="fare-note">税费待确认</small>':''}${weather?`<span class="weather-tag">${esc(weather)}</span>`:''}<div class="map-card-actions"><button class="visited-toggle ${visited?'active':''}" type="button" data-visited-code="${esc(item.code)}">${visited?'✓ 已去过':'标记已去过'}</button><button class="pin-toggle ${pinned?'active':''}" type="button" data-pin-code="${esc(item.code)}">${pinned?'✓ 对比中':'+ 对比'}</button></div></div>
+          <div class="map-card-context">${item.feesPending?'<small class="fare-note">税费待确认</small>':''}${weather?`<span class="weather-tag">${esc(weather)}</span>`:''}<div class="map-card-actions"><button class="visited-toggle ${visited?'active':''}" type="button" data-visited-code="${esc(item.code)}">${visited?'✓ 已去过':'标记已去过'}</button><button class="pin-toggle ${pinned?'active':''}" type="button" data-pin-code="${esc(item.code)}" data-pin-id="${esc(itemId)}">${pinned?'✓ 对比中':'+ 对比'}</button></div></div>
         </article>`;
       }).join(''):noFilterResults();
     }
     $('mapCards').addEventListener('click',event=>{
       const visited=event.target.closest('[data-visited-code]'); if(visited){ toggleVisited(visited.dataset.visitedCode); return; }
-      const pin=event.target.closest('[data-pin-code]'); if(pin){ togglePinned(pin.dataset.pinCode); return; }
+      const pin=event.target.closest('[data-pin-code]'); if(pin){ togglePinned(pin.dataset.pinCode,pin.dataset.pinId||''); return; }
       const card=event.target.closest('[data-map-code]'); if(!card)return;
       openDestinationOptions(card.dataset.mapCode);
     });
@@ -2075,7 +2293,7 @@
     });
     $('resultList').addEventListener('click',event=>{
       const visited=event.target.closest('[data-visited-code]'); if(visited){ toggleVisited(visited.dataset.visitedCode); return; }
-      const pin=event.target.closest('[data-pin-code]'); if(pin){ togglePinned(pin.dataset.pinCode); return; }
+      const pin=event.target.closest('[data-pin-code]'); if(pin){ togglePinned(pin.dataset.pinCode,pin.dataset.pinId||''); return; }
       const pass=event.target.closest('[data-pass-id]');
       if(pass){ const found=liveResults.find(item=>resultId(item)===pass.dataset.passId); if(found) exportBoardingPass(found); return; }
       const button=event.target.closest('[data-options-code]'); if(button) openDestinationOptions(button.dataset.optionsCode);
@@ -2104,14 +2322,25 @@
     }
 
     let hotelRequestId=0;
+    function hotelStayDates(item){
+      if(activeSearch?.trip!=='round'||!item?.date||!item?.backDate) return null;
+      const arrivesNextDay=Boolean(item.outArrivalDate&&item.outArrivalDate>item.date);
+      const daytimeArrival=typeof item.outArr==='string'&&/^\d{2}:\d{2}$/.test(item.outArr)&&item.outArr>='06:00';
+      const checkIn=arrivesNextDay&&daytimeArrival?item.outArrivalDate:item.date;
+      const checkOut=item.backDate;
+      if(!checkIn||!checkOut||checkOut<=checkIn) return null;
+      return {checkIn,checkOut};
+    }
     async function loadHotelEstimateForOption(item){
       const box=$('hotelEstimateBox');
       if(!box) return;
-      if(activeSearch?.trip!=='round'||!item.date||!item.backDate||item.backDate<=item.date){
+      const reqId=++hotelRequestId;
+      const stay=hotelStayDates(item);
+      if(!stay){
         box.innerHTML='';
         return;
       }
-      const key=`${item.city}|${item.date}|${item.backDate}`;
+      const key=`${item.city}|${stay.checkIn}|${stay.checkOut}`;
       const renderHotelBox=data=>{
         if(!data||!data.nightlyEstimate){
           box.innerHTML=`<div class="hotel-card"><div class="hotel-card-head"><strong>同期住宿参考</strong></div><p class="hotel-card-note">${esc(data?.note||'暂未获取到同期酒店报价')}</p></div>`;
@@ -2121,7 +2350,7 @@
         const range=data.nightlyRange?`¥${data.nightlyRange[0]}–¥${data.nightlyRange[1]}/晚`:`约 ¥${data.nightlyEstimate}/晚`;
         box.innerHTML=`<div class="hotel-card">
           <div class="hotel-card-head">
-            <strong>同期住宿参考 · ${esc(shortDate(item.date))}入住 ${data.nights} 晚</strong>
+            <strong>同期住宿参考 · ${esc(shortDate(stay.checkIn))}入住 ${data.nights} 晚</strong>
             <span class="hotel-total-pill">机+酒约 ¥${combined.toLocaleString()}</span>
           </div>
           <p class="hotel-card-note">酒店每晚约 ¥${Number(data.nightlyEstimate).toLocaleString()}（区间 ${esc(range)}），${data.nights} 晚合计约 ¥${Number(data.totalHotelEstimate).toLocaleString()} · ${esc(data.note)}</p>
@@ -2129,10 +2358,9 @@
         </div>`;
       };
       if(hotelCacheByKey.has(key)){ renderHotelBox(hotelCacheByKey.get(key)); return; }
-      const reqId=++hotelRequestId;
       box.innerHTML='<div class="hotel-card"><div class="hotel-card-head"><strong>正在查询同期酒店参考价…</strong></div><p class="hotel-card-note">用于辅助判断「机票便宜、酒店会不会很贵」</p></div>';
       try {
-        const res=await fetch('/api/hotel-estimate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({city:item.city,checkIn:item.date,checkOut:item.backDate})});
+        const res=await fetch('/api/hotel-estimate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({city:item.city,checkIn:stay.checkIn,checkOut:stay.checkOut})});
         const data=await res.json();
         if(reqId!==hotelRequestId||openedDestinationCode!==item.code) return;
         if(!res.ok) throw new Error(data.error||'查询失败');
@@ -2144,26 +2372,39 @@
       }
     }
 
-    function openDestinationOptions(code,dateFilter=''){
-      const allForCity=filteredResults().filter(item=>item.code===code);
-      const options=(dateFilter?allForCity.filter(item=>`${item.date}|${item.backDate||''}`===dateFilter):allForCity).sort(comparePrice);
+    function openDestinationOptions(code,dateFilter='',focusId=''){
+      const options=(dateFilter
+        ? liveResults.filter(item=>matchesFiltersWithoutDate(item)&&item.code===code&&`${item.date}|${item.backDate||''}`===dateFilter)
+        : filteredResults().filter(item=>item.code===code)
+      ).sort(resultComparator());
       if(!options.length) return;
       openedDestinationCode=code;
       openedDateFilter=dateFilter;
+      openedFocusId=focusId;
       mapSelectedCode=code;
       const city=options[0].city,international=hasInternationalResults();
+      const sortLabel=$('sort').selectedOptions[0]?.textContent||(international?'报价最低':'预估总价从低到高');
       $('optionsTitle').textContent=`${city}的航司与时刻`;
-      $('optionsSubtitle').textContent=`${dateFilter?`${shortDate(options[0].date)} 出发 · `:''}当前筛选下 ${options.length} 组可选组合 · 按${international?'报价':'预估总价'}从低到高`;
+      $('optionsSubtitle').textContent=`${dateFilter?`${shortDate(options[0].date)} 出发 · `:''}当前筛选下 ${options.length} 组可选组合 · 按${sortLabel}`;
       const note=international?'航班时刻均为当地时间。税费、行李与余票请在飞猪下单页核对。':'去程和回程可由不同航司执飞，价格包含票面价与其他费用。';
+      const domesticRoundTrip=activeSearch?.trip==='round'&&!international;
+      const bookingActions=item=>{
+        if(item.separateTickets||item.backJumpUrl||domesticRoundTrip){
+          const outLink=bookingLink(item.jumpUrl,'在飞猪核对去程票');
+          const backLink=bookingLink(item.backJumpUrl,'在飞猪核对回程票');
+          const missingBackNote=outLink&&!backLink?'<small class="fare-note">回程暂无直达链接</small>':'';
+          return outLink+backLink+missingBackNote;
+        }
+        return bookingLink(item.jumpUrl,'在飞猪核对费用与余票');
+      };
       $('optionsContent').innerHTML=`<div class="options-intro">${note}</div><div class="option-group">${options.map(item=>
-        `<div class="option-row"><div class="option-ticket">${ticketMarkup(item)}${flightSegmentsMarkup(item)}</div><div class="option-price">${priceMarkup(item)}<div class="price-actions" style="margin-top:8px"><button class="pass-action" type="button" data-pass-id="${esc(resultId(item))}">生成登机牌</button></div>${item.separateTickets
-          ? bookingLink(item.jumpUrl,'在飞猪核对去程票')+bookingLink(item.backJumpUrl,'在飞猪核对回程票')
-          : bookingLink(item.jumpUrl,'在飞猪核对费用与余票')}</div></div>`
+        `<div class="option-row"><div class="option-ticket">${ticketMarkup(item)}${flightSegmentsMarkup(item)}</div><div class="option-price">${priceMarkup(item)}<div class="price-actions" style="margin-top:8px"><button class="pass-action" type="button" data-pass-id="${esc(resultId(item))}">生成登机牌</button></div>${bookingActions(item)}</div></div>`
       ).join('')}</div>`;
-      loadHotelEstimateForOption(options[0]);
+      const hotelOption=(focusId&&options.find(item=>resultId(item)===focusId))||options[0];
+      loadHotelEstimateForOption(hotelOption);
       if(!$('optionsLayer').open) $('optionsLayer').showModal();
     }
-    function closeDestinationOptions(){ $('optionsLayer').close(); openedDestinationCode=''; openedDateFilter=''; }
+    function closeDestinationOptions(){ hotelRequestId++; $('optionsLayer').close(); openedDestinationCode=''; openedDateFilter=''; openedFocusId=''; }
     $('optionsContent').addEventListener('click',event=>{
       const pass=event.target.closest('[data-pass-id]');
       if(!pass) return;
@@ -2172,14 +2413,15 @@
     });
 
     function openCompareModal(){
-      const summaries=new Map(destinationSummaries(liveResults).map(item=>[item.code,item]));
-      const items=pinnedCodes.map(code=>summaries.get(code)).filter(Boolean);
+      const items=resolvePinnedItems();
       if(!items.length) return;
       $('compareContent').innerHTML=items.map(item=>{
-        const hotelKey=item.date&&item.backDate?`${item.city}|${item.date}|${item.backDate}`:'';
+        const stay=hotelStayDates(item);
+        const hotelKey=stay?`${item.city}|${stay.checkIn}|${stay.checkOut}`:'';
         const hotel=hotelKey?hotelCacheByKey.get(hotelKey):null;
-        const weather=weatherText(item.code)||'出发前 16 天内可用';
+        const weather=weatherText(item)||'出发前 16 天内可用';
         const dateStr=item.backDate?`${shortDate(item.date)} — ${shortDate(item.backDate)}`:shortDate(item.date||'');
+        const dateFilter=item.date?`${item.date}|${item.backDate||''}`:'';
         return `<article class="compare-col">
           <div class="compare-col-head">
             <div><h3>${esc(item.city)}</h3><small style="color:var(--muted)">${esc(item.code)} · ${item.optionCount} 组可选</small></div>
@@ -2194,7 +2436,7 @@
             <div class="compare-row"><dt>同期酒店</dt><dd>${hotel?.nightlyEstimate?`约 ¥${hotel.nightlyEstimate}/晚 · 机+酒 ¥${(item.totalPrice+hotel.totalHotelEstimate).toLocaleString()}`:'点击下方查看详情载入'}</dd></div>
           </dl>
           <div class="compare-col-actions">
-            <button type="button" class="decision-action" style="width:100%" data-compare-open="${esc(item.code)}">查看航班与同期酒店</button>
+            <button type="button" class="decision-action" style="width:100%" data-compare-open="${esc(item.code)}" data-compare-date="${esc(dateFilter)}" data-compare-id="${esc(resultId(item))}">查看航班与同期酒店</button>
             <button type="button" class="pass-action" style="width:100%" data-compare-pass="${esc(resultId(item))}">生成复古登机牌</button>
           </div>
         </article>`;
@@ -2203,7 +2445,7 @@
     }
     $('compareContent').addEventListener('click',event=>{
       const openBtn=event.target.closest('[data-compare-open]');
-      if(openBtn){ $('compareLayer').close(); openDestinationOptions(openBtn.dataset.compareOpen); return; }
+      if(openBtn){ $('compareLayer').close(); openDestinationOptions(openBtn.dataset.compareOpen,openBtn.dataset.compareDate||'',openBtn.dataset.compareId||''); return; }
       const passBtn=event.target.closest('[data-compare-pass]');
       if(passBtn){ const found=liveResults.find(item=>resultId(item)===passBtn.dataset.comparePass); if(found) exportBoardingPass(found); }
     });
@@ -2260,7 +2502,7 @@
       ctx.fillStyle='#2c5e49';
       ctx.beginPath(); ctx.moveTo(pad+404,pad+198); ctx.lineTo(pad+390,pad+190); ctx.lineTo(pad+390,pad+206); ctx.closePath(); ctx.fill();
       ctx.font='600 16px "Noto Sans SC", sans-serif';
-      ctx.fillText(item.direct?'直飞往返':'含中转',pad+272,pad+184);
+      ctx.fillText(item.direct?(activeSearch?.trip==='round'?'直飞往返':'单程直飞'):'含中转',pad+272,pad+184);
 
       // Flight legs box
       ctx.fillStyle='#f4f7f5';
@@ -2278,7 +2520,8 @@
         ctx.fillText(`${item.back||'—'}  —  ${item.backArr||'—'}`,pad+420,pad+344);
       }
       ctx.fillStyle='#4b5c53'; ctx.font='500 16px "Noto Sans SC", sans-serif';
-      const weatherLine=weatherText(item.code)?`  ·  天气：${weatherText(item.code)}`:'';
+      const weatherSummary=weatherText(item);
+      const weatherLine=weatherSummary?`  ·  天气：${weatherSummary}`:'';
       ctx.fillText(`${timingText(item)}${weatherLine}`,pad+56,pad+392);
 
       // Footer note
@@ -2392,7 +2635,7 @@
           isTop,dealLabel:item.deal?.label||'',
           airlineCount:item.airlineCount,optionCount:item.optionCount,
           selected:item.code===mapSelectedCode,hovered:item.code===mapHoveredCode,
-          visited:isVisited(item.code),weather:weatherText(item.code),labelWeather:mapLabelWeatherText(item.code)}];
+          visited:isVisited(item.code),weather:weatherText(item),labelWeather:mapLabelWeatherText(item)}];
       });
     }
     function routeSegments(from,to){
@@ -2568,17 +2811,7 @@
     function setView(view){
       if(view==='matrix'&&summarizeDatesFromResults(liveResults.filter(matchesFiltersWithoutDate)).length<=1) view='list';
       currentView=view==='map'&&canShowMap()?'map':view==='matrix'?'matrix':'list';
-      if(currentView==='map') comparisonMode='destination';
-      for(const [selector,key,value] of [['[data-view]','view',currentView],['[data-comparison]','comparison',comparisonMode]]){
-        document.querySelectorAll(selector).forEach(button=>{
-          const active=button.dataset[key]===value;
-          button.classList.toggle('active',active);
-          button.setAttribute('aria-pressed',String(active));
-        });
-      }
-      $('mapView').hidden=currentView!=='map';
-      $('listView').hidden=currentView!=='list';
-      $('matrixView').hidden=currentView!=='matrix';
+      syncViewVisibility();
       render();
     }
     document.querySelectorAll('[data-view]').forEach(button=>button.addEventListener('click',()=>setView(button.dataset.view)));
@@ -2611,9 +2844,16 @@
       else updateSearchButton();
     }
     function coverageDescription(){
-      if(!searchCoverage||!isInternationalExploration()) return '';
-      const {completed,planned}=searchCoverage;
-      return `已完成 ${completed}/${planned} 个热门目的地查询${completed<planned?'，部分查询未完成':''}`;
+      const partial=Boolean(searchIncomplete||(searchCoverage&&Number.isFinite(searchCoverage.planned)&&searchCoverage.completed<searchCoverage.planned));
+      if(searchCoverage&&Number.isFinite(searchCoverage.planned)&&searchCoverage.planned>0){
+        const unit=searchCoverage.phase==='weekend'?'个周末窗口':searchCoverage.phase==='flexible'?'个日期窗口':'个热门目的地';
+        if(isInternationalExploration()||partial){
+          return `已完成 ${searchCoverage.completed}/${searchCoverage.planned} ${unit}查询${partial?'，部分查询未完成，可能遗漏更低报价':''}`;
+        }
+        return '';
+      }
+      if(partial) return '部分航线查询未完成，当前结果可能遗漏更低报价';
+      return '';
     }
     function renderCoverageDetails(containerId){
       const container=$(containerId);
@@ -2674,7 +2914,9 @@
         return;
       }
       $('origin').value=origin.value;
+      userPrefsDirty.origin=true;
       try { localStorage.setItem(ORIGIN_KEY,origin.value); } catch {}
+      persistUserState({origin:origin.value});
       const requestId=++weatherRequestId;
       const previousScope=activeSearch?.scope,wasExploring=isInternationalExploration();
       activeSearch=historyQuery();
@@ -2691,7 +2933,9 @@
       searchLoading=true;
       searchError='';
       searchCoverage=null;
+      searchIncomplete=false;
       selectedDateFilter='';
+      pinnedItems=[];
       $('errorTitle').textContent='这次查询没有完成';
       historyRestoredAt='';
       activeSearchSavedAt='';
@@ -2727,6 +2971,7 @@
         const data=await readSearchResponse(response,requestId);
         if(requestId!==weatherRequestId) return;
         if(data.coverage) searchCoverage=data.coverage;
+        searchIncomplete=Boolean(data.incomplete);
         if(!response.ok||data.error) throw new Error(data.error||'搜索失败');
         liveResults=data.results||[];
         liveDateSummary=Array.isArray(data.dateSummary)?data.dateSummary:[];
@@ -2735,9 +2980,10 @@
         mapSelectedCode=liveResults[0]?.code||'';
         if(!liveResults.length){
           const partial=searchCoverage&&searchCoverage.completed<searchCoverage.planned;
+          const coverageUnit=searchCoverage?.phase==='weekend'?'个周末窗口':searchCoverage?.phase==='flexible'?'个日期窗口':'个目的地';
           $('errorTitle').textContent=partial?'暂时没有可比较的报价':'没有找到匹配航班';
           searchError=partial
-            ? `已完成 ${searchCoverage.completed}/${searchCoverage.planned} 个目的地查询。可以重新搜索未完成的航线，或指定城市查询。`
+            ? `已完成 ${searchCoverage.completed}/${searchCoverage.planned} ${coverageUnit}查询。可以重新搜索未完成的航线，或指定城市查询。`
             : '这组条件暂时没有匹配航班，可以放宽时间、预算或日期窗口后再试。';
           return;
         }
@@ -2751,7 +2997,8 @@
       } catch(error){
         if(requestId!==weatherRequestId) return;
         liveResults=[];
-        const coverage=searchCoverage?.planned?`已完成 ${searchCoverage.completed}/${searchCoverage.planned} 个目的地查询。 `:'';
+        const coverageUnit=searchCoverage?.phase==='weekend'?'个周末窗口':searchCoverage?.phase==='flexible'?'个日期窗口':'个目的地';
+        const coverage=searchCoverage?.planned?`已完成 ${searchCoverage.completed}/${searchCoverage.planned} ${coverageUnit}查询。 `:'';
         searchError=coverage+friendlySearchError(error);
       } finally {
         if(requestId===weatherRequestId){
@@ -2762,7 +3009,7 @@
       }
     }
 
-    function refreshFilteredResults(){ render(); if(!openedDestinationCode)return; if(filteredResults().some(item=>item.code===openedDestinationCode)) openDestinationOptions(openedDestinationCode,openedDateFilter); else closeDestinationOptions(); }
+    function refreshFilteredResults(){ render(); if(!openedDestinationCode)return; if(filteredResults().some(item=>item.code===openedDestinationCode)) openDestinationOptions(openedDestinationCode,openedDateFilter,openedFocusId); else closeDestinationOptions(); }
     $('scan').addEventListener('click',scanLive);
     $('retrySearch').addEventListener('click',scanLive);
     $('retryCoverage').addEventListener('click',scanLive);
@@ -2782,7 +3029,9 @@
       if(!historyRestoredAt) saveCurrentSearch();
     });
     $('passengers').addEventListener('change',()=>{
+      userPrefsDirty.passengers=true;
       try { localStorage.setItem(PASSENGERS_KEY,$('passengers').value); } catch {}
+      persistUserState({passengers:$('passengers').value});
       if(!hasSearched||searchLoading||searchError) return;
       resetAiAdviceState();
       recalculatePassengerPrices();
@@ -2794,7 +3043,7 @@
       const card=event.target.closest('[data-preset]');
       if(!card) return;
       const preset=card.dataset.preset;
-      if(!$('origin').value.trim()) $('origin').value='广州 · 全部机场';
+      if(!$('origin').value.trim()) $('origin').value=resolveOrigin('广州').value;
       if(preset==='weekend-3'){
         setScope('domestic'); setDateMode('weekend'); setTrip('round');
         $('destination').value='all'; $('weekendCount').value='4'; $('weekendStay').value='3'; $('maxBudget').value='';
@@ -2826,20 +3075,21 @@
       aiLoadingFocus='';
       aiLoadingLabel='';
       aiLoadingCount=0;
+      aiRetryFocus=null;
       aiAdviceError='';
       if(!aiAdvice) aiAdviceExpanded=false;
-      $('aiNote').textContent='已取消本次 AI 分析';
+      setAiAdviceNote('已取消本次 AI 分析');
       renderAiAdvice();
       if(mapIsVisible()) requestAnimationFrame(()=>mapChart?.resize());
     }
     async function requestAiAdvice(targetFocus=aiFocus){
       if(aiAdviceLoading) return;
       const candidates=filteredResults();
-      if(!candidates.length){ $('aiNote').textContent='当前筛选下没有可供 AI 分析的航班，请先放宽筛选条件。'; return; }
+      if(!candidates.length){ setAiAdviceNote('当前筛选下没有可供 AI 分析的航班，请先放宽筛选条件。'); return; }
       const cli=settingsState?.cli?.find(item=>item.id===settingsState.aiCli),aiReady=settingsState?.aiMode==='api'?settingsState?.hasAiApiKey:Boolean(cli?.authenticated);
       if(!aiReady){ await openSettings(); $('settingsMessage').textContent='AI 建议是可选能力。配置 API 或选择已授权的本地 CLI 后即可使用。'; return; }
-      const searchAtRequest=activeSearch,partyAtRequest=$('passengers').value,sameAirportAtRequest=$('sameAirport').checked;
-      const stillCurrent=()=>activeSearch===searchAtRequest&&$('passengers').value===partyAtRequest&&$('sameAirport').checked===sameAirportAtRequest;
+      const searchAtRequest=activeSearch,partyAtRequest=$('passengers').value,sameAirportAtRequest=$('sameAirport').checked,dateFilterAtRequest=selectedDateFilter;
+      const stillCurrent=()=>activeSearch===searchAtRequest&&$('passengers').value===partyAtRequest&&$('sameAirport').checked===sameAirportAtRequest&&selectedDateFilter===dateFilterAtRequest;
       const normalizedFocus=String(targetFocus||'').trim();
       const seq=++aiRequestSeq;
       const controller=new AbortController();
@@ -2847,10 +3097,11 @@
       aiAdviceLoading=true;
       aiAdviceExpanded=true;
       aiAdviceError='';
+      aiRetryFocus=null;
       aiLoadingFocus=normalizedFocus;
       aiLoadingLabel=aiFocusLabel(normalizedFocus)||'均衡推荐';
       aiLoadingCount=candidates.length;
-      $('aiNote').textContent=`正在按「${aiLoadingLabel}」分析 ${candidates.length} 组航班…`;
+      setAiAdviceNote(`正在按「${aiLoadingLabel}」分析 ${candidates.length} 组航班…`);
       renderAiAdvice();
       if(mapIsVisible()) requestAnimationFrame(()=>mapChart?.resize());
       try {
@@ -2870,13 +3121,15 @@
         aiDraftCustomFocus=isPresetFocus(normalizedFocus)?'':normalizedFocus;
         aiAdviceExpanded=true;
         aiAdviceError='';
+        aiRetryFocus=null;
+        setAiAdviceNote(nextAdvice.fallback?'AI 未返回有效结果，已按规则给出三种取舍。':`AI 已基于 ${candidates.length} 组组合给出建议，点击建议卡可查看详情。`);
         saveCurrentSearch();
-        $('aiNote').textContent=nextAdvice.fallback?'AI 未返回有效结果，已按规则给出三种取舍。':`AI 已基于 ${candidates.length} 组组合给出建议，点击建议卡可查看详情。`;
       } catch(error){
         if(error?.name==='AbortError'||seq!==aiRequestSeq||!stillCurrent()) return;
+        aiRetryFocus=normalizedFocus;
         aiAdviceError=error.message||'AI 建议请求失败';
         aiAdviceExpanded=true;
-        $('aiNote').textContent=`AI 暂不可用：${aiAdviceError}`;
+        setAiAdviceNote(`AI 暂不可用：${aiAdviceError}`);
       } finally {
         if(seq===aiRequestSeq){
           aiAdviceController=null;
@@ -2893,7 +3146,7 @@
       if(aiAdviceLoading) return;
       if(aiAdvice){
         aiAdviceExpanded=!aiAdviceExpanded;
-        $('aiNote').textContent=aiAdviceExpanded?'已展开本次 AI 建议；点击卡片可直达航班与同期酒店。':'已收起 AI 建议，可在结果顶部随时展开。';
+        setAiAdviceNote(aiAdviceExpanded?'已展开本次 AI 建议；点击卡片可直达航班与同期酒店。':'已收起 AI 建议，可在结果顶部随时展开。');
         renderAiAdvice();
         if(aiAdviceExpanded) $('aiAdvicePanel').scrollIntoView({block:'nearest',behavior:'smooth'});
         if(mapIsVisible()) requestAnimationFrame(()=>mapChart?.resize());
@@ -2910,7 +3163,7 @@
         return;
       }
       if(event.target.closest('[data-ai-open-settings]')){ openSettings(); return; }
-      if(event.target.closest('[data-ai-advice-retry]')){ requestAiAdvice(aiLoadingFocus||aiFocus); return; }
+      if(event.target.closest('[data-ai-advice-retry]')){ requestAiAdvice(aiRetryFocus!==null?aiRetryFocus:aiFocus); return; }
       if(event.target.closest('[data-ai-advice-refresh]')){ if(!aiAdviceLoading) requestAiAdvice(aiFocus); return; }
       const focusChip=event.target.closest('[data-ai-focus]');
       if(focusChip){
@@ -2928,7 +3181,7 @@
         return;
       }
       const adviceCard=event.target.closest('[data-advice-code]');
-      if(adviceCard&&!aiAdviceLoading){ openDestinationOptions(adviceCard.dataset.adviceCode,adviceCard.dataset.adviceDate||''); }
+      if(adviceCard&&!aiAdviceLoading){ openDestinationOptions(adviceCard.dataset.adviceCode,adviceCard.dataset.adviceDate||'',adviceCard.dataset.adviceId||''); }
     });
     $('aiAdvicePanel').addEventListener('input',event=>{
       if(event.target.id!=='aiFocusInput') return;
@@ -2970,7 +3223,7 @@
       $('flyaiStatus').classList.toggle('off',!flyaiCliInstalled);
       $('flyaiInstallCard').hidden=desktopApp||flyaiCliInstalled;
     }
-    function syncSettingsForm(){ const desktop=settingsState.desktopApp; $('settingsTitle').textContent=desktop?'设置':'运行设置'; $('settingsHeadNote').textContent=desktop?'API Key 使用 macOS Keychain 加密，只保存在这台 Mac。':'密钥保存在这台设备，保存后不会再向浏览器返回明文。'; if(desktop)$('setupGuide').innerHTML='航班查询组件已包含在应用中，无需安装 Node 或使用终端。只需前往 <a href="https://flyai.open.fliggy.com/" target="_blank" rel="noopener noreferrer">飞猪 AI 开放平台 ↗</a> 获取 API Key，然后粘贴到下方。'; $('aiBaseUrl').value=settingsState.aiBaseUrl||''; $('cliModel').value=settingsState.aiMode==='cli'?(settingsState.model||''):''; $('aiApiKey').value=''; $('flyaiApiKey').value=''; $('aiApiKey').placeholder=settingsState.aiApiKeyMask||'输入 API Key'; $('flyaiApiKey').placeholder=settingsState.flyaiApiKeyMask||'输入飞猪 API Key'; selectedCli=settingsState.aiCli||'codex'; clearAiKey=false; clearFlyaiKey=false; ['clearAiKey','clearFlyaiKey'].forEach(id=>{ $(id).classList.remove('armed'); $(id).textContent='清除'; }); $('clearAiKey').hidden=!settingsState.hasAiApiKey; $('clearFlyaiKey').hidden=!settingsState.hasFlyaiApiKey; updateFlyaiRuntimeStatus(); resetModelSelect(settingsState.aiMode==='api'?settingsState.model:''); renderCliList(); setAiMode(settingsState.aiMode||'api'); updateHeaderStatus(); }
+    function syncSettingsForm(){ const desktop=settingsState.desktopApp; $('settingsTitle').textContent=desktop?'设置':'运行设置'; $('settingsHeadNote').textContent=desktop?'API Key 由系统加密，保存在这台电脑上。':'密钥保存在这台设备，保存后不会再向浏览器返回明文。'; if(desktop)$('setupGuide').innerHTML='航班查询组件已包含在应用中，无需安装 Node 或使用终端。只需前往 <a href="https://flyai.open.fliggy.com/" target="_blank" rel="noopener noreferrer">飞猪 AI 开放平台 ↗</a> 获取 API Key，然后粘贴到下方。'; $('aiBaseUrl').value=settingsState.aiBaseUrl||''; $('cliModel').value=settingsState.aiMode==='cli'?(settingsState.model||''):''; $('aiApiKey').value=''; $('flyaiApiKey').value=''; $('aiApiKey').placeholder=settingsState.aiApiKeyMask||'输入 API Key'; $('flyaiApiKey').placeholder=settingsState.flyaiApiKeyMask||'输入飞猪 API Key'; selectedCli=settingsState.aiCli||'codex'; clearAiKey=false; clearFlyaiKey=false; ['clearAiKey','clearFlyaiKey'].forEach(id=>{ $(id).classList.remove('armed'); $(id).textContent='清除'; }); $('clearAiKey').hidden=!settingsState.hasAiApiKey; $('clearFlyaiKey').hidden=!settingsState.hasFlyaiApiKey; updateFlyaiRuntimeStatus(); resetModelSelect(settingsState.aiMode==='api'?settingsState.model:''); renderCliList(); setAiMode(settingsState.aiMode||'api'); updateHeaderStatus(); }
     async function loadSettings(){ const response=await fetch('/api/settings'),data=await response.json(); if(!response.ok)throw new Error(data.error||'设置读取失败'); settingsState=data; syncSettingsForm(); return data; }
     async function refreshLocalCli(){
       const button=$('refreshCli');
@@ -3014,7 +3267,11 @@
     $('closeBoardingPass').addEventListener('click',()=>$('boardingPassLayer').close());
     $('closeBoardingPassBtn').addEventListener('click',()=>$('boardingPassLayer').close());
     $('historyList').addEventListener('click',event=>{ const restore=event.target.closest('[data-history-restore]'),remove=event.target.closest('[data-history-delete]'); if(restore){ const record=historyRecords().find(item=>item.id===restore.dataset.historyRestore); if(record){ closeHistory(); restoreHistoryWithAdvice(record); } } if(remove){ saveHistoryRecords(historyRecords().filter(item=>item.id!==remove.dataset.historyDelete)); renderHistory(); } });
-    $('clearHistory').addEventListener('click',()=>{ localStorage.removeItem(HISTORY_KEY); renderHistory(); });
+    $('clearHistory').addEventListener('click',()=>{
+      saveHistoryRecords([]);
+      try { localStorage.removeItem(HISTORY_KEY); } catch {}
+      renderHistory();
+    });
     $('closeOptions').addEventListener('click',closeDestinationOptions);
     for(const [id,close] of [['historyLayer',closeHistory],['optionsLayer',closeDestinationOptions],['settingsLayer',closeSettings],['compareLayer',()=>$('compareLayer').close()],['boardingPassLayer',()=>$('boardingPassLayer').close()]]){
       const drawer=$(id);
@@ -3038,12 +3295,58 @@
     $('refreshCli').addEventListener('click',refreshLocalCli);
     $('saveSettings').addEventListener('click',async()=>{ const button=$('saveSettings'); button.disabled=true; button.textContent='正在保存…'; const payload={aiMode:editingAiMode,aiCli:selectedCli,aiBaseUrl:$('aiBaseUrl').value,aiApiKey:$('aiApiKey').value,flyaiApiKey:$('flyaiApiKey').value,clearAiApiKey:clearAiKey,clearFlyaiKey:clearFlyaiKey,model:editingAiMode==='api'?$('model').value:$('cliModel').value}; try { const response=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}),data=await response.json(); if(!response.ok)throw new Error(data.error||'保存失败'); settingsState=data; updateHeaderStatus(); closeSettings(); } catch(error){ $('settingsMessage').textContent=error.message; } finally { button.disabled=false; button.textContent='保存到本机'; } });
 
+    async function loadUserState(){
+      const response=await fetch('/api/user-state');
+      if(!response.ok) return;
+      const data=await response.json();
+      if(!data.exists){
+        let localOrigin='',localPassengers='',localScope='';
+        try {
+          localOrigin=localStorage.getItem(ORIGIN_KEY)||'';
+          localPassengers=localStorage.getItem(PASSENGERS_KEY)||'';
+          localScope=localStorage.getItem(SCOPE_KEY)||'';
+        } catch {}
+        const localHistory=historyRecords(),localVisited=[...visitedCodes];
+        if(localHistory.length||localVisited.length||localOrigin||localPassengers||localScope){
+          persistUserState({history:localHistory,visited:localVisited,origin:localOrigin,passengers:localPassengers,scope:localScope});
+        }
+        return;
+      }
+      if(!historyDirty&&Array.isArray(data.history)){
+        saveHistoryRecords(data.history,{sync:false});
+      }
+      if(!visitedDirty&&Array.isArray(data.visited)){
+        visitedCodes=new Set(data.visited);
+        try { localStorage.setItem(VISITED_KEY,JSON.stringify([...visitedCodes])); } catch {}
+      }
+      if(!hasSearched){
+        if(!userPrefsDirty.origin&&data.origin){
+          $('origin').value=resolveOrigin(data.origin).value;
+          try { localStorage.setItem(ORIGIN_KEY,$('origin').value); } catch {}
+        }
+        if(!userPrefsDirty.passengers&&data.passengers&&optionExists($('passengers'),data.passengers)){
+          $('passengers').value=data.passengers;
+          try { localStorage.setItem(PASSENGERS_KEY,data.passengers); } catch {}
+        }
+        if(!userPrefsDirty.scope&&data.scope){
+          setScope(data.scope);
+          try { localStorage.setItem(SCOPE_KEY,scope); } catch {}
+        }
+      }
+      updateSummary();
+      renderHistory();
+      render();
+    }
+
     try { const savedOrigin=localStorage.getItem(ORIGIN_KEY); if(savedOrigin)$('origin').value=resolveOrigin(savedOrigin).value; const savedPassengers=localStorage.getItem(PASSENGERS_KEY); if(optionExists($('passengers'),savedPassengers)) $('passengers').value=savedPassengers; setScope(localStorage.getItem(SCOPE_KEY)); } catch {}
     setDefaultDates(); updateSummary(); renderHistory(); render();
     if(location.protocol==='file:'){
       $('connectionLabel').textContent='本地预览';
       $('emptyHint').textContent='启动本地服务后可查询真实航班。';
-    }else loadSettings().then(data=>{ if(data.desktopApp&&!data.hasFlyaiApiKey)openSettings(); }).catch(()=>{ $('connectionLabel').textContent='本地服务未连接'; });
+    }else{
+      loadUserState().catch(()=>{});
+      loadSettings().then(data=>{ if(data.desktopApp&&!data.hasFlyaiApiKey)openSettings(); }).catch(()=>{ $('connectionLabel').textContent='本地服务未连接'; });
+    }
   </script>
 </body>
 </html>
